@@ -1218,6 +1218,95 @@ function scrollElementToViewport(target, { block = "center", behavior = "smooth"
   setScrollTop(nextTop, behavior);
 }
 
+let activeLazyScrollCleanup = null;
+
+function cancelActiveLazyScroll() {
+  if (typeof activeLazyScrollCleanup === "function") {
+    const cleanup = activeLazyScrollCleanup;
+    activeLazyScrollCleanup = null;
+    cleanup();
+  }
+}
+
+function scrollTargetIntoViewWithLazyImages(target, { block = "center", behavior = "smooth", useViewportHelper = false } = {}) {
+  cancelActiveLazyScroll();
+  if (!target) return;
+  if (!(target instanceof Element)) {
+    target.scrollIntoView?.({ behavior, block });
+    return;
+  }
+  if (!document.body.contains(target)) return;
+
+  const doScroll = (scrollBehavior) => {
+    if (!target.isConnected) return;
+    if (useViewportHelper) scrollElementToViewport(target, { block, behavior: scrollBehavior });
+    else target.scrollIntoView({ behavior: scrollBehavior, block });
+    scheduleAnnotationPositions();
+  };
+
+  const pendingImages = Array.from(reportContent?.querySelectorAll("img") || []).filter((img) => {
+    if (img.complete) return false;
+    return Boolean(img.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  for (const img of pendingImages) {
+    if (img.loading === "lazy") img.loading = "eager";
+  }
+
+  doScroll(behavior);
+  if (!pendingImages.length) return;
+
+  let remaining = pendingImages.length;
+  let rafId = 0;
+  let settled = false;
+
+  const scheduleRealign = () => {
+    if (settled || rafId) return;
+    rafId = window.requestAnimationFrame(() => {
+      rafId = 0;
+      if (settled) return;
+      doScroll("auto");
+    });
+  };
+
+  const onUserScroll = () => cancelActiveLazyScroll();
+  const onImageSettled = () => {
+    remaining -= 1;
+    scheduleRealign();
+    if (remaining <= 0) {
+      window.setTimeout(() => {
+        if (!settled) {
+          doScroll("auto");
+          cancelActiveLazyScroll();
+        }
+      }, 40);
+    }
+  };
+
+  const timer = window.setTimeout(() => cancelActiveLazyScroll(), 2000);
+  for (const img of pendingImages) {
+    img.addEventListener("load", onImageSettled, { once: true });
+    img.addEventListener("error", onImageSettled, { once: true });
+  }
+  window.addEventListener("wheel", onUserScroll, { passive: true, once: true });
+  window.addEventListener("touchstart", onUserScroll, { passive: true, once: true });
+
+  activeLazyScrollCleanup = () => {
+    settled = true;
+    window.clearTimeout(timer);
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    for (const img of pendingImages) {
+      img.removeEventListener("load", onImageSettled);
+      img.removeEventListener("error", onImageSettled);
+    }
+    window.removeEventListener("wheel", onUserScroll);
+    window.removeEventListener("touchstart", onUserScroll);
+  };
+}
+
 function updateActiveToc() {
   if (window.LivePreview) { window.LivePreview.scrollSpy(); return; }
   if (!toc || tocDock?.classList.contains("collapsed")) {
@@ -1725,7 +1814,7 @@ function scrollToAnchor(anchorId) {
   }
 
   pauseTocScrollSpy();
-  scrollElementToViewport(target, { block: "start", behavior: "smooth" });
+  scrollTargetIntoViewWithLazyImages(target, { block: "start", behavior: "smooth", useViewportHelper: true });
   return target;
 }
 
@@ -2587,7 +2676,7 @@ function activateAnnotation(annotation, { scrollToAnchor = false } = {}) {
     for (const highlight of item.highlightElements || []) highlight.classList.toggle("is-active", active);
   }
   if (scrollToAnchor) {
-    annotation.anchorElement?.scrollIntoView({ behavior: "smooth", block: "center" });
+    scrollTargetIntoViewWithLazyImages(annotation.anchorElement, { block: "center", behavior: "smooth" });
     scheduleAnnotationPositions();
   }
 }
@@ -2652,6 +2741,15 @@ function renderAnnotationDock() {
     body.className = "annotation-card-body";
     appendAnnotationMarkdown(body, annotation.body);
     card.append(header, quote, body);
+    if (annotation.aiChanges?.length) {
+      const changes = document.createElement("div");
+      changes.className = "annotation-card-changes";
+      const changesLabel = document.createElement("strong");
+      changesLabel.textContent = "AI 改动内容";
+      changes.appendChild(changesLabel);
+      appendAnnotationMarkdown(changes, annotation.aiChanges.join("\n\n"));
+      card.appendChild(changes);
+    }
     if (annotation.reply) {
       const reply = document.createElement("div");
       reply.className = "annotation-card-reply";
@@ -2770,10 +2868,13 @@ function renderAnnotationHistory() {
   for (const annotation of [...resolved].reverse()) {
     const item = document.createElement("article");
     item.className = "annotation-history-item";
+    const changeSummary = annotation.aiChanges?.length
+      ? annotation.aiChanges.join("\n\n")
+      : annotation.changeQuotes.join("\n\n");
     item.append(
       createAnnotationHistoryField("批注问题", annotation.body),
       createAnnotationHistoryField("原选中内容", annotation.quote, "is-original"),
-      createAnnotationHistoryField("AI 改动位置", annotation.changeQuotes.join("\n\n"), "is-change"),
+      createAnnotationHistoryField("AI 改动内容", changeSummary, "is-change"),
       createAnnotationHistoryField("AI 回复", annotation.reply, "is-reply")
     );
     if (annotation.resolvedAt) {
@@ -2858,10 +2959,13 @@ function extractAnnotationContent(lines) {
   }
   while (quoteLines[0] === "") quoteLines.shift();
   while (quoteLines.at(-1) === "") quoteLines.pop();
-  const replyIndex = quoteLines.findIndex((line) => /^\*\*AI\s*回复[：:]?\*\*$/.test(line.trim()));
+  const replyHeaderPattern = /^\*\*AI\s*回复[：:]?\*\*(?:\s*(.*))?$/i;
+  const replyIndex = quoteLines.findIndex((line) => replyHeaderPattern.test(line.trim()));
   if (replyIndex < 0) return { body: quoteLines.join("\n"), reply: "" };
   const bodyLines = quoteLines.slice(0, replyIndex);
-  const replyLines = quoteLines.slice(replyIndex + 1);
+  const headerMatch = replyHeaderPattern.exec(quoteLines[replyIndex].trim());
+  const inlineReply = String(headerMatch?.[1] || "").trim();
+  const replyLines = [...(inlineReply ? [inlineReply] : []), ...quoteLines.slice(replyIndex + 1)];
   while (bodyLines.at(-1) === "") bodyLines.pop();
   while (replyLines[0] === "") replyLines.shift();
   return { body: bodyLines.join("\n"), reply: replyLines.join("\n") };
@@ -3123,6 +3227,16 @@ function preprocessMarkdownContent(content) {
           ...(Array.isArray(meta.change_quotes) ? meta.change_quotes : []),
           meta.change_quote
         ].map((quote) => String(quote || "").trim()).filter(Boolean)));
+        const aiChanges = Array.from(new Set((
+          Array.isArray(meta.ai_changes)
+            ? meta.ai_changes
+            : meta.ai_changes !== undefined && meta.ai_changes !== null
+              ? [meta.ai_changes]
+              : []
+        ).map((item) => String(item || "").trim()).filter(Boolean)));
+        const metaReply = Array.isArray(meta.ai_reply)
+          ? meta.ai_reply.map((item) => String(item || "").trim()).filter(Boolean).join("\n")
+          : String(meta.ai_reply || "").trim();
         annotations.push({
           id: String(meta.id || `annotation-${index + 1}`),
           quote: String(meta.quote || ""),
@@ -3133,12 +3247,13 @@ function preprocessMarkdownContent(content) {
           resolvedAt: String(meta.resolved_at || ""),
           changeQuote: String(meta.change_quote || ""),
           changeQuotes,
+          aiChanges,
           highlightQuote: String(changeQuotes[0] || meta.quote || ""),
           targetLine: Number.isFinite(Number(meta.line_start)) ? Math.max(0, Number(meta.line_start) - 1) : Math.max(0, index - 1),
           sourceStartLine: index,
           sourceEndLine: cursor,
           body: annotationContent.body,
-          reply: annotationContent.reply,
+          reply: metaReply || annotationContent.reply,
           rawMarkdown: rawLines.slice(index, cursor + 1).join("\n")
         });
         for (let hiddenIndex = index; hiddenIndex <= cursor; hiddenIndex += 1) bodyLines.push("");
@@ -4985,6 +5100,7 @@ function createImageElement(rawTarget, alt, width, kind, context) {
     figure.classList.add("md-image--missing");
     figure.replaceChildren(createImagePlaceholder(rawTarget, "图片加载失败"));
   });
+  img.addEventListener("load", () => scheduleAnnotationPositions());
   img.addEventListener("click", () => openImageModal(img));
   img.src = candidates[candidateIndex];
 

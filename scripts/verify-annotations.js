@@ -99,7 +99,60 @@ async function verify() {
   await provider.insertAnnotation(fresh, { selectedText: "新文档", comment: "请修改" });
   assert.equal(parsed(fresh)[0].status, "open");
   assert(fresh.content.includes("pending_review"));
-  console.log("Annotation workflow verification passed: pending review, reopen, resolve, guide upgrade, legacy metadata, preservation and CRLF.");
+  assert(fresh.content.includes("ai_reply"));
+  assert(fresh.content.includes("ai_changes"));
+
+  // Structured metadata ai_reply & ai_changes keep blockquote clean and survive edit/resolve.
+  const structured = document([
+    "# 标题", "", "新正文", "",
+    "<!-- mr-annotation:start",
+    'id: "structured-1"',
+    'quote: "原正文"',
+    'status: "pending_review"',
+    'change_quotes: ["新正文"]',
+    'ai_changes: ["删除了旧文案", "改写为新正文"]',
+    'ai_reply: "已完成修改\\n请验收"',
+    "-->",
+    "> **批注：原正文**",
+    ">",
+    "> 去掉",
+    "<!-- mr-annotation:end -->"
+  ].join("\n"));
+  let structuredItem = parsed(structured)[0];
+  assert.equal(structuredItem.body, "去掉");
+  assert.equal(structuredItem.reply, "已完成修改\n请验收");
+  assert.deepEqual(Array.from(structuredItem.aiChanges), ["删除了旧文案", "改写为新正文"]);
+  await provider.updateAnnotation(structured, { annotationId: "structured-1", comment: "补充说明", status: "open" });
+  structuredItem = parsed(structured)[0];
+  assert.equal(structuredItem.body, "补充说明");
+  assert.equal(structuredItem.reply, "已完成修改\n请验收");
+  assert.deepEqual(Array.from(structuredItem.aiChanges), ["删除了旧文案", "改写为新正文"]);
+  await provider.resolveAnnotation(structured, { annotationId: "structured-1" });
+  structuredItem = parsed(structured)[0];
+  assert.equal(structuredItem.status, "resolved");
+  assert.equal(structuredItem.reply, "已完成修改\n请验收");
+  assert.deepEqual(Array.from(structuredItem.aiChanges), ["删除了旧文案", "改写为新正文"]);
+
+  // Legacy inline same-line **AI 回复：** in blockquote should split cleanly into reply.
+  const inlineReplyDoc = document([
+    "# 标题", "",
+    "<!-- mr-annotation:start",
+    'id: "inline-1"',
+    'quote: "原选文"',
+    'status: "resolved"',
+    "-->",
+    "> **批注：原选文**",
+    ">",
+    "> 去掉",
+    ">",
+    "> **AI 回复：** 已删除 `src/ui/WordsPanel.js` 副标题。",
+    "<!-- mr-annotation:end -->"
+  ].join("\n"));
+  const inlineItem = parsed(inlineReplyDoc)[0];
+  assert.equal(inlineItem.body, "去掉");
+  assert.equal(inlineItem.reply, "已删除 `src/ui/WordsPanel.js` 副标题。");
+
+  console.log("Annotation workflow verification passed: pending review, reopen, resolve, guide upgrade, structured ai_reply/ai_changes, legacy inline reply, preservation and CRLF.");
 }
 
 verify().catch((error) => { console.error(error); process.exitCode = 1; });

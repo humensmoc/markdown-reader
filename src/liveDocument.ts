@@ -12,6 +12,7 @@ const coordinators = new Map<string, LiveDocument>();
 
 /** One serialized edit queue and change subscription per TextDocument, shared by all views. */
 export class LiveDocument {
+  private readonly uri: string;
   private listeners = new Set<Sender>();
   private snapshots = new Map<number, string>();
   private version: number;
@@ -20,36 +21,77 @@ export class LiveDocument {
   private active?: { clientId: string; operationId: number; expected: string };
   private changeSub: vscode.Disposable;
   private saveSub: vscode.Disposable;
-  constructor(readonly document: vscode.TextDocument) {
+  constructor(private document: vscode.TextDocument) {
+    this.uri = document.uri.toString();
     this.version = document.version;
     this.text = normalizeText(document.getText());
     this.snapshots.set(this.version, this.text);
     this.changeSub = vscode.workspace.onDidChangeTextDocument(e => {
-      if (e.document !== document) return;
-      const next = normalizeText(document.getText());
+      if (e.document.uri.toString() !== this.uri) return;
+      const rebound = e.document !== this.document;
+      if (rebound) this.document = e.document;
+      const next = normalizeText(this.document.getText());
+      if (rebound || this.document.version < this.version) {
+        this.text = next;
+        this.version = this.document.version;
+        this.snapshots.clear();
+        this.snapshots.set(this.version, next);
+        this.broadcast(this.snapshot());
+        return;
+      }
+      if (this.document.version === this.version && next === this.text) return;
       const origin = this.active?.expected === next ? this.active : undefined;
-      const message = { type: "documentPatch", documentUri: document.uri.toString(), baseVersion: this.version, version: document.version,
-        changes: toWire(this.text, diffText(this.text, next)), clientId: origin?.clientId, operationId: origin?.operationId, dirty: document.isDirty };
-      this.text = next; this.version = document.version;
+      const message = { type: "documentPatch", documentUri: this.uri, baseVersion: this.version, version: this.document.version,
+        changes: toWire(this.text, diffText(this.text, next)), clientId: origin?.clientId, operationId: origin?.operationId, dirty: this.document.isDirty };
+      this.text = next; this.version = this.document.version;
       this.snapshots.set(this.version, next);
       if (this.snapshots.size > 128) this.snapshots.delete(this.snapshots.keys().next().value!);
       this.broadcast(message);
     });
     this.saveSub = vscode.workspace.onDidSaveTextDocument(d => {
-      if (d === document) this.broadcast({ type: "documentSaved", dirty: d.isDirty });
+      if (d.uri.toString() !== this.uri) return;
+      if (d !== this.document) this.document = d;
+      this.broadcast({ type: "documentSaved", dirty: d.isDirty });
     });
+  }
+  private rebind(document: vscode.TextDocument) {
+    this.document = document;
+    this.version = document.version;
+    this.text = normalizeText(document.getText());
+    this.snapshots.clear();
+    this.snapshots.set(this.version, this.text);
+    this.broadcast(this.snapshot());
+  }
+  private syncFromDocument() {
+    const next = normalizeText(this.document.getText());
+    if (this.document.version === this.version && next === this.text) return;
+    if (this.document.version < this.version) this.snapshots.clear();
+    this.text = next;
+    this.version = this.document.version;
+    this.snapshots.set(this.version, next);
+    if (this.snapshots.size > 128) this.snapshots.delete(this.snapshots.keys().next().value!);
   }
   static attach(document: vscode.TextDocument, send: Sender): { coordinator: LiveDocument; dispose: () => void } {
     const key = document.uri.toString();
     let coordinator = coordinators.get(key);
-    if (!coordinator) { coordinator = new LiveDocument(document); coordinators.set(key, coordinator); }
+    if (!coordinator) {
+      coordinator = new LiveDocument(document);
+      coordinators.set(key, coordinator);
+    } else if (coordinator.document !== document || coordinator.document.isClosed) {
+      coordinator.rebind(document);
+    } else {
+      coordinator.syncFromDocument();
+    }
     coordinator.listeners.add(send);
     return { coordinator, dispose: () => {
       coordinator!.listeners.delete(send);
       if (!coordinator!.listeners.size) { coordinator!.changeSub.dispose(); coordinator!.saveSub.dispose(); coordinators.delete(key); }
     } };
   }
-  snapshot() { return { type: "documentInit", documentUri: this.document.uri.toString(), content: this.text, version: this.version, dirty: this.document.isDirty }; }
+  snapshot() {
+    this.syncFromDocument();
+    return { type: "documentInit", documentUri: this.uri, content: this.text, version: this.version, dirty: this.document.isDirty };
+  }
   private broadcast(message: unknown) { for (const send of this.listeners) send(message); }
   run<T>(action: () => Promise<T>): Promise<T> {
     const next = this.queue.then(action); this.queue = next.catch(() => {}); return next;

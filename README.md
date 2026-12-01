@@ -88,9 +88,13 @@
 
 #### AI 批注回写格式
 
-Markdown Reader 不绑定某一家 AI。AI 或自动化工具修改正文后，应保留批注块，并在修改前后对照确认实际改动。在元数据的 `change_quotes` JSON 字符串数组中，逐项记录所有与该批注直接相关、且能在修改后正文中精确匹配的改动。不要记录未变化的上下文或无关的顺手调整。改动简述追加在 `AI 回复` 下；旧版单值 `change_quote` 仍然兼容：
+Markdown Reader 不绑定某一家 AI。AI 或自动化工具修改后，应保留批注块，并在元数据注释中使用单独字段记录改动与回复（均为单行合法 JSON，多行请用 `\n` 转义）；引用块正文只保留用户批注，不再混入 `**AI 回复：**`：
 
-批注状态为 `open`（待处理）、`pending_review`（待验收）、`resolved`（已解决）。AI 只处理 `open`，完成本轮修改、更新 `change_quotes` 和 `AI 回复` 后，将状态设为 `pending_review`；未完成时保留 `open` 并说明原因。AI 不得写入 `resolved` 或 `resolved_at`，待验收和已解决批注不主动处理。
+- `change_quotes`：JSON 字符串数组，逐项记录所有与该批注直接相关、且能在修改后当前 Markdown 正文中精确匹配的新增或改写片段，用于正文高亮；若仅为删除或改动位于外部代码文件，写 `[]` 或省略。旧版单值 `change_quote` 仍兼容；写入 `change_quotes` 时移除旧 `change_quote`。
+- `ai_changes`：JSON 字符串或字符串数组，记录本轮实际改动内容摘要（包括正文改写、删除内容或外部文件修改），用于批注卡片与「已完成批注」面板展示。
+- `ai_reply`：JSON 字符串，填写给用户的 AI 回复与说明（仍兼容旧版写在引用块内的 `**AI 回复：**` 写法，包括同行和换行格式）。
+
+批注状态为 `open`（待处理）、`pending_review`（待验收）、`resolved`（已解决）。AI 只处理 `open`，完成本轮修改并更新 `change_quotes`、`ai_changes`、`ai_reply` 后，将状态设为 `pending_review`；未完成时保留 `open` 并在 `ai_reply` 中说明原因。AI 不得写入 `resolved` 或 `resolved_at`，待验收和已解决批注不主动处理。
 
 每次新增或编辑批注时，阅读器都会补充缺失的隐藏 AI 操作指南，或将已有指南升级到当前版本，不重复添加。仅打开旧文档不会改写文件。
 
@@ -101,14 +105,12 @@ quote: "用户最初选中的内容"
 created_at: "2026-09-10T04:00:00.000Z"
 status: "pending_review"
 change_quotes: ["第一处相关改动正文", "第二处相关改动正文"]
+ai_changes: ["调整了第一处表述", "补充了缺失的条件说明"]
+ai_reply: "已调整这一段的表述，并补充了缺失的条件。"
 -->
 > **批注：用户最初选中的内容**
 >
 > 用户提出的问题或修改要求
->
-> **AI 回复：**
->
-> 已调整这一段的表述，并补充了缺失的条件。
 <!-- mr-annotation:end -->
 ```
 

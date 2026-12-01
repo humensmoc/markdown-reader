@@ -46,9 +46,12 @@ function buildAnnotationAiGuide(eol: string): string {
   return [
     "<!-- mr-annotation:ai-guide",
     'AI 操作指南：批注状态为 open（待处理）、pending_review（待验收）、resolved（已解决）。只处理 status 为 open 的批注；pending_review 等待用户验收，resolved 已归档，不要主动处理。',
-    '按最新批注要求修改正文后，对比修改前后的内容；在原批注元数据写入 change_quotes JSON 字符串数组，逐项记录所有与该批注要求直接相关的实际新增或改写正文。每一项都应能在修改后正文中精确匹配，并包含足够上下文以便唯一定位；不要填写未改动的上下文、原批注选文或无关调整。旧版 change_quote 字段仍可读取；写入 change_quotes 时移除旧 change_quote，避免高亮过期内容。',
-    '在批注末尾的 **AI 回复：** 下说明本轮改动，然后将 status 改为 "pending_review"。未完成处理时保持 "open" 并说明原因。禁止将 status 写成 "resolved" 或写入 resolved_at；只有用户点击“确认解决”才表示验收通过。保留批注 ID、原始选文和用户批注。',
-    '用户验收不通过时，会在编辑批注中补充要求并将 status 改回 "open"。已有 AI 回复仅作为上轮参考；按最新要求重新处理，更新 change_quotes 和 AI 回复以反映本轮结果，完成后再次设为 "pending_review"。',
+    '按最新批注要求完成修改后，在原批注元数据注释内使用单独字段记录结果（均为单行合法 JSON，换行请用 \\n）：',
+    '1. change_quotes：JSON 字符串数组，逐项记录所有与该批注直接相关、且能在修改后当前 Markdown 正文中精确匹配的新增或改写片段，用于正文高亮；若仅为删除或改动位于外部代码文件，写 [] 或省略。写入 change_quotes 时移除旧版 change_quote。',
+    '2. ai_changes：JSON 字符串或字符串数组，记录本轮实际改动内容摘要（包括正文改写、删除内容或外部文件修改），供验收与历史归档查看。',
+    '3. ai_reply：JSON 字符串，填写给用户的 AI 回复与说明。不要把 **AI 回复：** 写入下方的引用块正文，引用块仅保留用户批注。',
+    '完成后将 status 改为 "pending_review"；未完成处理时保持 "open" 并在 ai_reply 说明原因。禁止将 status 写成 "resolved" 或写入 resolved_at；只有用户点击“确认解决”才表示验收通过。保留批注 ID、原始选文和用户批注。',
+    '用户验收不通过时，会在编辑批注中补充要求并将 status 改回 "open"。已有 ai_reply / ai_changes 仅作为上轮参考；按最新要求重新处理并更新 change_quotes、ai_changes、ai_reply 以反映本轮结果，完成后再次设为 "pending_review"。',
     "-->"
   ].join(eol);
 }
@@ -1280,9 +1283,22 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
     const resolvedAt = new Date().toISOString();
     let nextMetadata = metadataText.replace(/(?:\r?\n)?-->$/, "");
     const upsertMetadata = (key: string, value: string): void => {
-      const pattern = new RegExp(`^${key}:\\s*.*$`, "im");
-      if (pattern.test(nextMetadata)) nextMetadata = nextMetadata.replace(pattern, `${key}: ${value}`);
-      else nextMetadata = `${nextMetadata}${eol}${key}: ${value}`;
+      const lines = nextMetadata.split(/\r?\n/);
+      const pattern = new RegExp(`^[ \\t]*${key}:\\s*.*$`, "i");
+      let replaced = false;
+      const nextLines: string[] = [];
+      for (const line of lines) {
+        if (pattern.test(line)) {
+          if (!replaced) {
+            nextLines.push(`${key}: ${value}`);
+            replaced = true;
+          }
+        } else {
+          nextLines.push(line);
+        }
+      }
+      if (!replaced) nextLines.push(`${key}: ${value}`);
+      nextMetadata = nextLines.join(eol);
     };
     upsertMetadata("status", '"resolved"');
     upsertMetadata("resolved_at", JSON.stringify(resolvedAt));

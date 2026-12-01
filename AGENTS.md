@@ -5,6 +5,7 @@
 - 回答中不要带有 emoji。
 - 不要运行 Luban。
 - 不要尝试运行 Unity，也不要尝试关闭 Unity 的 Play 模式。
+- 每次修改插件代码后，自动运行 `npm run package:local` 打包，并通过 `code --install-extension <当前版本.vsix> --force` 更新到本地 VS Code。
 
 ## 强制会话日志
 

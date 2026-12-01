@@ -1997,6 +1997,36 @@ body.editor-mode .annotation-dock {
   margin-bottom: 0;
 }
 
+.annotation-card-changes {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, #f2c94c 48%, var(--line-strong));
+  border-left: 3px solid color-mix(in srgb, #f2c94c 78%, var(--line-strong));
+  border-radius: 7px;
+  background: color-mix(in srgb, #f2c94c 9%, var(--paper));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.annotation-card-changes > strong {
+  display: inline-block;
+  margin-bottom: 5px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #f2c94c 22%, transparent);
+  color: color-mix(in srgb, #f2c94c 82%, var(--text));
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.annotation-card-changes p {
+  margin: 0 0 6px;
+}
+
+.annotation-card-changes p:last-child {
+  margin-bottom: 0;
+}
+
 .annotation-card-reply {
   margin-top: 10px;
   padding: 9px 10px;
