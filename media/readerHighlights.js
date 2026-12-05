@@ -19,7 +19,7 @@
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
       if (!parent || parent.closest(excluded)) continue;
-      const block = parent.closest("p, li, td, th, pre, h1, h2, h3, h4, h5, h6");
+      const block = parent.closest("p, li, td, th, pre, h1, h2, h3, h4, h5, h6, .md-indent-line, dt, dd");
       if (previousBlock && block !== previousBlock && chars.at(-1) !== " ") {
         chars.push(" "); points.push({ node, offset: 0, block: null });
       }
@@ -91,8 +91,8 @@
       suffix: index.text.slice(end, end + 48),
       occurrences: occurrences(index.text, exact).length,
       color: "yellow", comment: "", rect: range.getBoundingClientRect(),
-      lineStart: Number((range.startContainer.parentElement.closest("[data-md-start]"))?.dataset.mdStart),
-      lineEnd: Number((range.endContainer.parentElement.closest("[data-md-end]"))?.dataset.mdEnd)
+      lineStart: Number(((range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement)?.closest("[data-md-start]"))?.dataset.mdStart),
+      lineEnd: Number(((range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer : range.endContainer.parentElement)?.closest("[data-md-end]"))?.dataset.mdEnd)
     };
   }
   function locate(mark, index) {

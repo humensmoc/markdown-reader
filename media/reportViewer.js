@@ -2254,16 +2254,10 @@ function ensureAnnotationAction() {
   const highlight = document.createElement("button");
   highlight.type = "button";
   highlight.className = "reading-highlight-quick";
-  highlight.title = "点击高亮；悬停添加评论";
+  highlight.title = "高亮选中文字";
   highlight.setAttribute("aria-label", "高亮选中文字");
   highlight.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m14 3 7 7-10 10H4v-7L14 3Zm-8 11 4 4m1-12 7 7M3 22h18" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
-  let hoverTimer;
-  highlight.addEventListener("mouseenter", () => {
-    hoverTimer = window.setTimeout(() => window.ReaderHighlights?.compose(), 350);
-  });
-  highlight.addEventListener("mouseleave", () => window.clearTimeout(hoverTimer));
   highlight.addEventListener("click", () => {
-    window.clearTimeout(hoverTimer);
     window.ReaderHighlights?.quickSave();
   });
   const comment = document.createElement("button");
