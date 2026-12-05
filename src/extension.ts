@@ -36,9 +36,9 @@ const READER_VIEW_TYPE = "meowReportMarkdown.viewer";
 const readerWebviews = new Set<vscode.Webview>();
 let activeReaderWebview: vscode.Webview | undefined;
 const textModeUris = new Set<string>();
-const readerIntentUris = new Set<string>();
 const openInReaderModeInflight = new Map<string, Promise<void>>();
-const revertToTextInflight = new Set<string>();
+const lastAutoOpenAt = new Map<string, number>();
+const AUTO_OPEN_COOLDOWN_MS = 2000;
 const extensionActivatedAt = Date.now();
 const STARTUP_GRACE_MS = 1200;
 
@@ -145,83 +145,8 @@ function normalizeReaderStyle(value: unknown): ReaderStyleSettings {
   };
 }
 
-interface GitChangeState {
-  uri: vscode.Uri;
-}
-
-interface GitRepository {
-  state: {
-    workingTreeChanges: GitChangeState[];
-    indexChanges: GitChangeState[];
-  };
-}
-
-interface GitApi {
-  getRepository(uri: vscode.Uri): GitRepository | null;
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function markReaderIntent(uri: vscode.Uri): void {
-  readerIntentUris.add(uri.toString());
-}
-
-function hasReaderIntent(uri: vscode.Uri): boolean {
-  return readerIntentUris.has(uri.toString());
-}
-
-function consumeReaderIntent(uri: vscode.Uri): boolean {
-  const key = uri.toString();
-  if (!readerIntentUris.has(key)) {
-    return false;
-  }
-  readerIntentUris.delete(key);
-  return true;
-}
-
-async function isFileInGitChanges(uri: vscode.Uri): Promise<boolean> {
-  if (uri.scheme !== "file") {
-    return false;
-  }
-
-  const gitExtension = vscode.extensions.getExtension<{ getAPI(version: 1): GitApi }>("vscode.git");
-  if (!gitExtension) {
-    return false;
-  }
-  if (!gitExtension.isActive) {
-    try {
-      await gitExtension.activate();
-    } catch {
-      return false;
-    }
-  }
-
-  const repo = gitExtension.exports.getAPI(1).getRepository(uri);
-  if (!repo) {
-    return false;
-  }
-
-  return [...repo.state.workingTreeChanges, ...repo.state.indexChanges].some(
-    (change) => change.uri.fsPath === uri.fsPath
-  );
-}
-
-function findReaderTab(uri: vscode.Uri): vscode.Tab | undefined {
-  const uriStr = uri.toString();
-  for (const group of vscode.window.tabGroups.all) {
-    for (const tab of group.tabs) {
-      if (
-        tab.input instanceof vscode.TabInputCustom &&
-        tab.input.viewType === READER_VIEW_TYPE &&
-        tab.input.uri.toString() === uriStr
-      ) {
-        return tab;
-      }
-    }
-  }
-  return undefined;
 }
 
 function resolveOpenColumn(): vscode.ViewColumn {
@@ -244,10 +169,6 @@ function findTextTabsForUri(uri: vscode.Uri): vscode.Tab[] {
     }
   }
   return tabs;
-}
-
-function isTabOpen(tab: vscode.Tab): boolean {
-  return vscode.window.tabGroups.all.some((group) => group.tabs.includes(tab));
 }
 
 async function closeDuplicateTextTab(uri: vscode.Uri): Promise<void> {
@@ -389,7 +310,6 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       textModeUris.delete(target.toString());
-      markReaderIntent(target);
       await openInReaderMode(target);
     })
   );
@@ -403,10 +323,6 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     })
   );
-
-  setTimeout(() => {
-    void reconcileRestoredReaderTabs();
-  }, 600);
 }
 
 function isAutoOpenEnabled(): boolean {
@@ -519,88 +435,9 @@ function eventOpenedDiffForUri(opened: readonly vscode.Tab[], uri: vscode.Uri): 
   });
 }
 
-function shouldSuppressReaderMode(uri: vscode.Uri, tab?: vscode.Tab): boolean {
-  if (textModeUris.has(uri.toString())) {
-    return true;
-  }
-  if (isUriInDiffEditor(uri)) {
-    return true;
-  }
-  if (tab && isLikelyGitChangeTab(tab, uri)) {
-    return true;
-  }
-  return false;
-}
-
-async function shouldSuppressReaderModeAsync(uri: vscode.Uri, tab?: vscode.Tab): Promise<boolean> {
-  if (shouldSuppressReaderMode(uri, tab)) {
-    return true;
-  }
-  if (tab?.isPreview && (await isFileInGitChanges(uri))) {
-    return true;
-  }
-  return false;
-}
-
-async function revertToTextEditor(uri: vscode.Uri, tab?: vscode.Tab): Promise<void> {
-  const key = uri.toString();
-  textModeUris.add(key);
-  if (revertToTextInflight.has(key)) {
-    return;
-  }
-  revertToTextInflight.add(key);
-  try {
-    const readerTab = tab && isTabOpen(tab) ? tab : findReaderTab(uri);
-    if (!readerTab && (findTextTabsForUri(uri).length > 0 || isUriInDiffEditor(uri))) {
-      return;
-    }
-    if (readerTab) {
-      try {
-        await vscode.window.tabGroups.close(readerTab);
-      } catch {
-        // The tab may have closed before this fallback runs.
-      }
-    }
-
-    // git.openChange can reopen an untracked .md with its associated custom editor.
-    // Request the built-in text editor explicitly so the fallback cannot reopen Reader.
-    await vscode.commands.executeCommand("vscode.openWith", uri, "default");
-  } finally {
-    revertToTextInflight.delete(key);
-  }
-}
-
-async function handleReaderTabOpened(uri: vscode.Uri, tab: vscode.Tab): Promise<void> {
-  if (consumeReaderIntent(uri)) {
-    return;
-  }
-  if (await shouldSuppressReaderModeAsync(uri, tab)) {
-    await revertToTextEditor(uri, tab);
-  }
-}
-
-async function reconcileRestoredReaderTabs(): Promise<void> {
-  for (const group of vscode.window.tabGroups.all) {
-    for (const tab of group.tabs) {
-      if (!(tab.input instanceof vscode.TabInputCustom)) {
-        continue;
-      }
-      if (tab.input.viewType !== READER_VIEW_TYPE) {
-        continue;
-      }
-
-      const uri = tab.input.uri;
-      if (!uri.fsPath.toLowerCase().endsWith(".md")) {
-        continue;
-      }
-      if (hasReaderIntent(uri)) {
-        continue;
-      }
-      if (await shouldSuppressReaderModeAsync(uri, tab)) {
-        await revertToTextEditor(uri, tab);
-      }
-    }
-  }
+function isAutoOpenCoolingDown(key: string): boolean {
+  const lastAt = lastAutoOpenAt.get(key);
+  return lastAt !== undefined && Date.now() - lastAt < AUTO_OPEN_COOLDOWN_MS;
 }
 
 async function maybeAutoOpenReaderMode(uri: vscode.Uri): Promise<void> {
@@ -613,14 +450,15 @@ async function maybeAutoOpenReaderMode(uri: vscode.Uri): Promise<void> {
   if (!uri.fsPath.toLowerCase().endsWith(".md")) {
     return;
   }
-  if (textModeUris.has(uri.toString())) {
+  const key = uri.toString();
+  if (textModeUris.has(key) || isAutoOpenCoolingDown(key)) {
     return;
   }
   if (hasReaderModeTab(uri)) {
     return;
   }
   if (isUriInDiffEditor(uri)) {
-    textModeUris.add(uri.toString());
+    textModeUris.add(key);
     return;
   }
 
@@ -629,33 +467,27 @@ async function maybeAutoOpenReaderMode(uri: vscode.Uri): Promise<void> {
     await sleep(startupWait);
   }
 
-  for (const delay of [0, 200, 400]) {
+  for (const delay of [0, 200]) {
     if (delay > 0) {
       await sleep(delay);
     }
-    if (isUriInDiffEditor(uri)) {
-      textModeUris.add(uri.toString());
+    if (textModeUris.has(key) || hasReaderModeTab(uri)) {
       return;
     }
-    if (await isFileInGitChanges(uri)) {
-      const tab = vscode.window.tabGroups.all
-        .flatMap((group) => group.tabs)
-        .find(
-          (candidate) =>
-            candidate.input instanceof vscode.TabInputText && candidate.input.uri.toString() === uri.toString()
-        );
-      if (tab?.isPreview) {
-        textModeUris.add(uri.toString());
-        return;
-      }
+    if (isUriInDiffEditor(uri)) {
+      textModeUris.add(key);
+      return;
     }
   }
 
-  markReaderIntent(uri);
+  if (findTextTabsForUri(uri).length === 0 || isAutoOpenCoolingDown(key)) {
+    return;
+  }
+
+  lastAutoOpenAt.set(key, Date.now());
   try {
     await openInReaderMode(uri);
   } catch {
-    readerIntentUris.delete(uri.toString());
     // Ignore auto-open failures; user can reopen via Open With or explorer context menu.
   }
 }
@@ -687,12 +519,7 @@ function setupAutoOpenReaderMode(context: vscode.ExtensionContext): void {
         }
 
         if (opened.input instanceof vscode.TabInputCustom && opened.input.viewType === READER_VIEW_TYPE) {
-          const uri = opened.input.uri;
-          if (uri.fsPath.toLowerCase().endsWith(".md")) {
-            setTimeout(() => {
-              void handleReaderTabOpened(uri, opened);
-            }, 0);
-          }
+          textModeUris.delete(opened.input.uri.toString());
           continue;
         }
 
@@ -720,19 +547,6 @@ function setupAutoOpenReaderMode(context: vscode.ExtensionContext): void {
           continue;
         }
 
-        if (opened.isPreview) {
-          void isFileInGitChanges(uri).then((inGitChanges) => {
-            if (inGitChanges) {
-              textModeUris.add(uri.toString());
-              return;
-            }
-            setTimeout(() => {
-              void maybeAutoOpenReaderMode(uri);
-            }, 400);
-          });
-          continue;
-        }
-
         setTimeout(() => {
           void maybeAutoOpenReaderMode(uri);
         }, 400);
@@ -749,20 +563,7 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
     webviewPanel: vscode.WebviewPanel,
     _token: vscode.CancellationToken
   ): Promise<void> {
-    const uri = document.uri;
-    const tab = findReaderTab(uri);
-
-    if (!hasReaderIntent(uri)) {
-      if (await shouldSuppressReaderModeAsync(uri, tab)) {
-        textModeUris.add(uri.toString());
-        setTimeout(() => {
-          void revertToTextEditor(uri, tab);
-        }, 0);
-        return;
-      }
-    } else {
-      consumeReaderIntent(uri);
-    }
+    textModeUris.delete(document.uri.toString());
 
     webviewPanel.webview.options = {
       enableScripts: true,
@@ -1350,7 +1151,6 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
     }
 
     textModeUris.delete(target.toString());
-    markReaderIntent(target);
     await openInReaderMode(target);
   }
 
