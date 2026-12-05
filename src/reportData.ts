@@ -61,6 +61,7 @@ const SKIPPED_WALK_DIRECTORIES = new Set([
 
 /** Cache of lowercased file name -> absolute paths, keyed by vault root. */
 const vaultNameIndexCache = new Map<string, Map<string, string[]>>();
+const vaultMarkdownIndexCache = new Map<string, Map<string, string[]>>();
 
 export async function buildReportPayload(
   uri: vscode.Uri,
@@ -309,6 +310,57 @@ export function locateImage(target: string, documentDir: string, vaultRoot: stri
   return null;
 }
 
+/**
+ * Resolves one Markdown link or Obsidian wikilink target: document-relative first, then
+ * vault-relative, then a vault-wide lookup by subpath or bare file name.
+ */
+export function locateMarkdownFile(target: string, documentDir: string, vaultRoot: string): string | null {
+  let raw = String(target || "").trim();
+  if (!raw || raw.startsWith("#")) {
+    return null;
+  }
+
+  if (raw.startsWith("<") && raw.endsWith(">")) {
+    raw = raw.slice(1, -1).trim();
+  }
+
+  const pathPart = safeDecode(raw.split(/[?#]/)[0].trim()).replace(/\\/g, "/");
+  if (!pathPart) {
+    return null;
+  }
+
+  let cleanPath = pathPart;
+  if (!cleanPath.toLowerCase().endsWith(".md")) {
+    cleanPath = `${cleanPath}.md`;
+  }
+
+  const candidates: string[] = [];
+  if (path.isAbsolute(cleanPath)) {
+    candidates.push(cleanPath);
+  }
+  if (!cleanPath.startsWith("/")) {
+    candidates.push(path.resolve(documentDir, cleanPath));
+  }
+  if (vaultRoot) {
+    candidates.push(path.resolve(vaultRoot, cleanPath.replace(/^\/+/, "")));
+  }
+
+  for (const candidate of candidates) {
+    if (isExistingFile(candidate)) {
+      return candidate;
+    }
+  }
+
+  if (vaultRoot) {
+    const normalizedRel = cleanPath.replace(/^(\.\/|\/)+/, "");
+    if (normalizedRel && !normalizedRel.startsWith("..")) {
+      return lookupMarkdownInVaultIndex(vaultRoot, normalizedRel, documentDir);
+    }
+  }
+
+  return null;
+}
+
 function isExistingFile(candidate: string): boolean {
   try {
     return fs.statSync(candidate).isFile();
@@ -317,13 +369,17 @@ function isExistingFile(candidate: string): boolean {
   }
 }
 
+function normalizeLookupKey(value: string): string {
+  return value.normalize("NFC").toLowerCase();
+}
+
 function lookupInVaultIndex(vaultRoot: string, fileName: string): string | null {
   let index = vaultNameIndexCache.get(vaultRoot);
   if (!index) {
-    index = buildVaultNameIndex(vaultRoot);
+    index = buildVaultNameIndex(vaultRoot, isImageTarget);
     vaultNameIndexCache.set(vaultRoot, index);
   }
-  const matches = index.get(fileName.toLowerCase());
+  const matches = index.get(normalizeLookupKey(fileName));
   if (!matches || !matches.length) {
     return null;
   }
@@ -331,7 +387,62 @@ function lookupInVaultIndex(vaultRoot: string, fileName: string): string | null 
   return matches.slice().sort((a, b) => a.split(path.sep).length - b.split(path.sep).length)[0];
 }
 
-function buildVaultNameIndex(vaultRoot: string): Map<string, string[]> {
+function lookupMarkdownInVaultIndex(vaultRoot: string, normalizedRel: string, documentDir: string): string | null {
+  const fileName = path.posix.basename(normalizedRel);
+  const key = normalizeLookupKey(fileName);
+  const hasSubpath = normalizedRel.includes("/");
+  const expectedSuffix = hasSubpath ? `/${normalizeLookupKey(normalizedRel)}` : "";
+
+  const findMatch = (index: Map<string, string[]>): string | null => {
+    const bucket = index.get(key);
+    if (!bucket || !bucket.length) {
+      return null;
+    }
+    const existing = bucket.filter((candidate) => {
+      if (!isExistingFile(candidate)) {
+        return false;
+      }
+      if (!hasSubpath) {
+        return true;
+      }
+      const normalizedCandidate = `/${candidate.replace(/\\/g, "/").normalize("NFC").toLowerCase()}`;
+      return normalizedCandidate.endsWith(expectedSuffix);
+    });
+    if (!existing.length) {
+      return null;
+    }
+    return existing.slice().sort((a, b) => {
+      const depthDiff = a.split(path.sep).length - b.split(path.sep).length;
+      if (depthDiff !== 0) {
+        return depthDiff;
+      }
+      const distA = path.relative(documentDir, a).split(path.sep).length;
+      const distB = path.relative(documentDir, b).split(path.sep).length;
+      if (distA !== distB) {
+        return distA - distB;
+      }
+      return a.localeCompare(b);
+    })[0];
+  };
+
+  let index = vaultMarkdownIndexCache.get(vaultRoot);
+  if (index) {
+    const cached = findMatch(index);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  // Rebuild once on miss or stale cache so newly added/moved notes resolve immediately.
+  index = buildVaultNameIndex(vaultRoot, (name) => name.toLowerCase().endsWith(".md"));
+  vaultMarkdownIndexCache.set(vaultRoot, index);
+  return findMatch(index);
+}
+
+function buildVaultNameIndex(
+  vaultRoot: string,
+  includeFile: (fileName: string) => boolean
+): Map<string, string[]> {
   const index = new Map<string, string[]>();
   const queue: Array<{ dir: string; depth: number }> = [{ dir: vaultRoot, depth: 0 }];
   let visited = 0;
@@ -364,10 +475,10 @@ function buildVaultNameIndex(vaultRoot: string): Map<string, string[]> {
         }
         continue;
       }
-      if (!entry.isFile() || !isImageTarget(entry.name)) {
+      if (!entry.isFile() || !includeFile(entry.name)) {
         continue;
       }
-      const key = entry.name.toLowerCase();
+      const key = normalizeLookupKey(entry.name);
       const bucket = index.get(key);
       if (bucket) {
         bucket.push(full);
@@ -382,4 +493,5 @@ function buildVaultNameIndex(vaultRoot: string): Map<string, string[]> {
 
 export function clearVaultNameIndexCache(): void {
   vaultNameIndexCache.clear();
+  vaultMarkdownIndexCache.clear();
 }

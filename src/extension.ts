@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { updateReadingHighlight, type HighlightMessage } from "./readingHighlights";
 import { LiveDocument, type LiveMessage } from "./liveDocument";
 import { normalizeText } from "./textChanges";
-import { buildReportPayload, locateImage, resolveVaultRoot } from "./reportData";
+import { buildReportPayload, locateImage, locateMarkdownFile, resolveVaultRoot } from "./reportData";
 
 type ViewerMessage =
   | LiveMessage
@@ -1139,8 +1139,14 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
   }
 
   private async openFileFromHref(baseDocumentUri: vscode.Uri, href: string): Promise<void> {
-    const target = this.resolveMarkdownHref(baseDocumentUri, href);
+    const trimmed = String(href || "").trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      return;
+    }
+
+    const target = this.resolveMarkdownHref(baseDocumentUri, trimmed);
     if (!target) {
+      vscode.window.showWarningMessage(`未找到链接对应的 Markdown 文件：${trimmed}`);
       return;
     }
 
@@ -1151,7 +1157,12 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
     }
 
     textModeUris.delete(target.toString());
-    await openInReaderMode(target);
+    try {
+      await openInReaderMode(target);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      vscode.window.showWarningMessage(`无法打开 Markdown 文件：${detail}`);
+    }
   }
 
   private resolveMarkdownHref(baseDocumentUri: vscode.Uri, href: string): vscode.Uri | null {
@@ -1169,22 +1180,14 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
         return null;
       }
     } catch {
-      // Continue with relative path logic.
+      // Continue with relative / vault path logic.
     }
 
-    const pathPart = trimmed.split(/[?#]/)[0].trim();
-    if (!pathPart) {
-      return null;
-    }
-
-    let cleanPath = pathPart;
-    if (!cleanPath.toLowerCase().endsWith(".md")) {
-      cleanPath = `${cleanPath}.md`;
-    }
-
-    const baseDir = path.dirname(baseDocumentUri.fsPath);
-    const resolvedPath = path.normalize(path.join(baseDir, cleanPath));
-    return vscode.Uri.file(resolvedPath);
+    const documentDir = path.dirname(baseDocumentUri.fsPath);
+    const folder = vscode.workspace.getWorkspaceFolder(baseDocumentUri);
+    const vaultRoot = resolveVaultRoot(documentDir, folder?.uri.fsPath);
+    const resolvedPath = locateMarkdownFile(trimmed, documentDir, vaultRoot);
+    return resolvedPath ? vscode.Uri.file(resolvedPath) : null;
   }
 
   private isSubPath(parentPath: string, candidatePath: string): boolean {
