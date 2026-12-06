@@ -74,21 +74,45 @@ for (const eol of ["\n", "\r\n"]) {
   const changed = create(paragraphs, { exact: "选中尾部 引用文字 列表内容 嵌套项目 选中开头" });
   assert.equal(changed, ["未选开头==选中尾部==", "", "> ==引用文字==", "", "- ==列表内容==", "  - ==嵌套项目==", "", "==选中开头==未选结尾"].join(eol));
 }
-const groupSource = "第一段\n\n第二段";
-let group = create(groupSource, { exact: "第一段 第二段", comment: "共享评论" });
-assert.equal(format.parse(group).marks.length, 2);
+const groupSource = "第一段\n\n第二段\n\n第三段";
+let group = create(groupSource, { exact: "第一段 第二段 第三段", comment: "末尾评论" });
+const groupMarks = format.parse(group).marks;
+assert.equal(groupMarks.length, 3);
 assert.equal(format.parse(group).definitions.length, 1);
-assert(format.parse(group).marks.every((m) => m.comment === "共享评论"));
-group = edit(group, { comment: "统一更新" });
-assert(format.parse(group).marks.every((m) => m.comment === "统一更新"));
-const groupWithoutComment = edit(group, { comment: "" });
+assert.equal(groupMarks[0].footnoteId, undefined);
+assert.equal(groupMarks[0].comment, "");
+assert.equal(groupMarks[1].footnoteId, undefined);
+assert.equal(groupMarks[1].comment, "");
+assert(groupMarks[2].footnoteId);
+assert.equal(groupMarks[2].comment, "末尾评论");
+const editLast = (content, changes = {}, deleting = false) => updateReadingHighlight(content, {
+  type: deleting ? "deleteReadingHighlight" : "saveReadingHighlight", expectedDocument: content,
+  highlight: { ...example, nativeStart: format.parse(content).marks.at(-1).start, ...changes }
+});
+group = editLast(group, { comment: "更新末尾评论" });
+assert.equal(format.parse(group).marks[0].comment, "");
+assert.equal(format.parse(group).marks[2].comment, "更新末尾评论");
+const groupWithoutComment = editLast(group, { comment: "" });
 assert.equal(format.parse(groupWithoutComment).definitions.length, 0);
-assert.equal(format.parse(groupWithoutComment).marks.length, 2);
+assert.equal(format.parse(groupWithoutComment).marks.length, 3);
+group = editLast(group, {}, true);
+assert.equal(format.parse(group).marks.length, 2);
+assert.equal(format.parse(group).definitions.length, 0);
 group = edit(group, {}, true);
-assert.equal(format.parse(group).marks.length, 1);
-assert.equal(format.parse(group).marks[0].comment, "统一更新");
 group = edit(group, {}, true);
 assert.equal(group.trim(), groupSource);
+// Backward compatibility for legacy mark-group- footnotes shared across segments.
+let legacyGroup = "==第一段==[^mark-group-old]\n\n==第二段==[^mark-group-old]\n\n[^mark-group-old]: 共享评论\n";
+legacyGroup = edit(legacyGroup, { comment: "统一更新" });
+assert(format.parse(legacyGroup).marks.every((m) => m.comment === "统一更新"));
+const legacyGroupWithoutComment = edit(legacyGroup, { comment: "" });
+assert.equal(format.parse(legacyGroupWithoutComment).definitions.length, 0);
+assert.equal(format.parse(legacyGroupWithoutComment).marks.length, 2);
+legacyGroup = edit(legacyGroup, {}, true);
+assert.equal(format.parse(legacyGroup).marks.length, 1);
+assert.equal(format.parse(legacyGroup).marks[0].comment, "统一更新");
+legacyGroup = edit(legacyGroup, {}, true);
+assert.equal(legacyGroup.trim(), "第一段\n\n第二段");
 const mathAndCode = "前文 $x$ 后文\n\n```js\nconst x = 1;\n```\n\n末尾";
 const skipped = create(mathAndCode, { exact: "前文 后文 末尾" });
 assert.equal(skipped, "==前文== $x$ ==后文==\n\n```js\nconst x = 1;\n```\n\n==末尾==");

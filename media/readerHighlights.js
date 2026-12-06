@@ -190,7 +190,7 @@
       <button type="button" data-action="save">保存</button></div>`;
     panel.querySelector("blockquote").textContent = mark.exact;
     if (mark.groupSize > 1) panel.querySelector(".reading-highlight-format").textContent = `这 ${mark.groupSize} 处高亮共享评论；删除只取消当前片段`;
-    else if (mark.segments?.length > 1) panel.querySelector(".reading-highlight-format").textContent = "选中文字将分段高亮，共享本次评论";
+    else if (mark.segments?.length > 1) panel.querySelector(".reading-highlight-format").textContent = "选中文字将分段高亮，评论将附在最后一段末尾";
     const textarea = panel.querySelector("textarea"); textarea.value = mark.comment;
     panel.querySelector('[data-action="cancel"]').onclick = close;
     panel.querySelector('[data-action="save"]').onclick = () => save({ ...draft, comment: textarea.value.trim() });

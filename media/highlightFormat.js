@@ -253,15 +253,16 @@
       let reference = "", definition = "";
       if (mark.comment.trim()) {
         if (data.unclosedFence) throw Error("文档末尾的代码块尚未关闭，请先补齐代码围栏。");
-        let id = `${unique.length > 1 ? "mark-group-" : "mark-"}${mark.id}`, suffix = 1;
-        while (content.includes(`[^${id}]`)) id += `-${suffix++}`;
+        let id = `mark-${mark.id}`, suffix = 1;
+        while (content.includes(`[^${id}]`)) id = `mark-${mark.id}-${suffix++}`;
         reference = `[^${id}]`;
         definition = commentDefinition(id, mark.comment, eol);
       }
-      for (const r of unique) {
+      unique.forEach((r, index) => {
         if (content.slice(r.start, r.end).includes("==")) throw Error("选区包含高亮分隔符，请调整选区。");
-        edits.push({ ...r, text: `==${content.slice(r.start, r.end)}==${reference}` });
-      }
+        const suffixRef = index === unique.length - 1 ? reference : "";
+        edits.push({ ...r, text: `==${content.slice(r.start, r.end)}==${suffixRef}` });
+      });
       content = applyEdits(content, edits);
       if (definition) content += (content.endsWith("\n") ? eol : eol + eol) + definition + eol;
       return content;

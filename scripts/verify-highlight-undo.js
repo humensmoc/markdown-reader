@@ -37,8 +37,9 @@ exports.run = async function () {
     await handler(document, message, vscode, updateReadingHighlight, async (value) => responses.push(value), text => text.replace(/\r\n/g, "\n"));
     assert.equal(responses.at(-1).type, "readingHighlightSaved");
     const saved = document.getText();
-    assert(saved.includes("| ==重复==[^mark-group-undo-test]"));
-    assert(saved.includes("==最后一段==[^mark-group-undo-test]"));
+    assert(saved.includes("| ==重复== | ==解释== |"));
+    assert(!saved.includes("| ==重复==[^"));
+    assert(saved.includes("==最后一段==[^mark-undo-test]"));
     assert.equal(fs.readFileSync(uri.fsPath, "utf8"), saved);
     await vscode.commands.executeCommand("undo");
     assert.equal(document.getText(), before, "One undo restores all cells, paragraphs and comment");
