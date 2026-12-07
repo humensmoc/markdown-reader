@@ -220,11 +220,11 @@ body.reader-settings-open .annotation-navigation-root {
   z-index: 20;
   height: auto;
   max-height: var(--toc-available-height);
-  border: 1px solid var(--line-strong);
+  border: 1px solid transparent;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--paper) 96%, transparent);
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(10px);
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
   overflow: hidden;
 }
 
@@ -234,7 +234,16 @@ body.reader-settings-open .annotation-navigation-root {
 }
 
 .toc-dock:not(.collapsed) {
-  transition: width 0.18s ease;
+  transition: width 0.18s ease, border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.toc-dock:not(.collapsed):hover,
+.toc-dock:not(.collapsed).is-resizing,
+.toc-dock:not(.collapsed):has(:focus-visible) {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(10px);
 }
 
 .toc-dock.is-resizing {
@@ -249,6 +258,7 @@ body.reader-settings-open .annotation-navigation-root {
   max-height: none;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
   box-shadow: var(--shadow);
   backdrop-filter: blur(10px);
 }
@@ -262,7 +272,7 @@ body.reader-settings-open .annotation-navigation-root {
   transition: opacity 0.14s ease, visibility 0.14s ease;
 }
 
-.toc-dock:not(.collapsed):not(:hover):not(:focus-within) .toc-toolbar {
+.toc-dock:not(.collapsed):not(:hover):not(.is-resizing):not(:has(:focus-visible)) .toc-toolbar {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
@@ -309,7 +319,7 @@ body.reader-settings-open .annotation-navigation-root {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 10px 8px 14px 4px;
+  padding: 8px 8px 10px 4px;
   font-size: calc(var(--toc-font-size) * var(--font-scale));
   scrollbar-width: none;
 }
@@ -433,6 +443,14 @@ html.rainbow-headings:not(.show-toc-numbers) .toc-file-title .outline-text {
 
 .toc-file {
   margin: 8px 0 14px;
+}
+
+.toc-file:first-child {
+  margin-top: 0;
+}
+
+.toc-file:last-child {
+  margin-bottom: 0;
 }
 
 .toc-heading {
