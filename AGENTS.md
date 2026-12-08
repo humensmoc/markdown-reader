@@ -10,7 +10,7 @@
 ## 强制会话日志
 
 - 每个用户回合都必须在最终回复前读取并执行本项目的
-  `.agents/skills/conversation-topic-logger/SKILL.md`，不依赖隐式语义匹配。
+  `.agents/skills/agent-logger/SKILL.md`，不依赖隐式语义匹配。
 - 日志根目录保持为 `D:/Software/ObsidianSyncVault/快捷指令/对话日志`，
   按 Skill 的 `YYYY/MM/YYYY-MM-DD.md` 结构写入；不要改成本项目内的目录。
 - 来源项目使用当前任务工作区；每日和月度总结只汇总 AI 对话，
