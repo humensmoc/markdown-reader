@@ -33,7 +33,7 @@ function assertCount(file, pattern, expected) {
 assertContains("media/reportViewer.js", "function buildMermaidConfig()");
 assertContains("media/reportViewer.js", 'theme: "base"');
 assertContains("media/reportViewer.js", "darkMode: true");
-assertContains("media/reportViewer.js", 'curve: "linear"');
+assertContains("media/reportViewer.js", 'curve: "stepAfter"');
 assertNotContains("media/reportViewer.js", 'curve: "stepBefore"');
 assertContains("media/reportViewer.js", 'defaultRenderer: "dagre-wrapper"');
 assertContains("media/reportViewer.js", "window.__mermaidConfigKey");

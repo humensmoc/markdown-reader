@@ -874,10 +874,29 @@ p {
 }
 
 .report-content a {
-  color: var(--blue);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  color: var(--text);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 34%, transparent);
+  padding-bottom: 1px;
   overflow-wrap: anywhere;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.report-content a:not(.cite-ref)::after {
+  content: "\2009\2197";
+  font-size: 0.78em;
+  color: var(--muted);
+  opacity: 0.75;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.report-content a:not(.cite-ref):hover {
+  border-bottom-color: var(--blue);
+}
+
+.report-content a:not(.cite-ref):hover::after {
+  color: var(--blue);
+  opacity: 1;
 }
 
 .report-content a.cite-ref {
@@ -1291,6 +1310,27 @@ code {
   font-size: 0.92em;
 }
 
+.toc code {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0 1px;
+  color: inherit;
+  font-size: 0.92em;
+  opacity: 0.92;
+}
+
+.markdown-table code,
+.lp-table code,
+.lp-table .lp-code {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  border: 0;
+  border-radius: 3px;
+  padding: 1px 4px;
+  color: color-mix(in srgb, var(--blue) 58%, var(--text));
+  font-size: 0.9em;
+}
+
 pre {
   overflow: auto;
   background: var(--paper-strong);
@@ -1383,6 +1423,18 @@ pre code {
   display: block;
   max-width: 100%;
   height: auto;
+}
+
+.mermaid-svg-root > svg .flowchart-link,
+.mermaid-svg-root > svg .edgePath path {
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.mermaid-svg-root > svg .node rect,
+.mermaid-svg-root > svg .node polygon {
+  stroke-width: 1.25px;
 }
 
 .mermaid-failed .mermaid-toolbar {
@@ -1522,16 +1574,137 @@ body.mermaid-modal-open {
 }
 
 .table-wrap {
-  overflow: auto;
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: hidden;
   margin: 18px 0 24px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--paper);
+}
+
+.table-wrap.is-scrollable {
+  overflow-x: auto;
+}
+
+.table-wrap.is-breakout {
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.table-wrap.is-resizing-width,
+.lp-table.is-resizing-width {
+  user-select: none;
+}
+
+.lp-table.is-breakout {
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.table-resize-edge {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 12px;
+  cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 15;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.table-resize-edge-left {
+  left: -6px;
+}
+
+.table-resize-edge-right {
+  right: -6px;
+}
+
+.table-wrap:hover > .table-resize-edge,
+.lp-table:hover > .table-resize-edge,
+.table-resize-edge:hover,
+.table-resize-edge.is-active {
+  opacity: 1;
+}
+
+.table-resize-edge::after {
+  content: "";
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: background-color 0.15s ease, height 0.15s ease;
+}
+
+.table-resize-edge:hover::after,
+.table-resize-edge.is-active::after {
+  height: 56px;
+  background: var(--blue);
+}
+
+.table-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 10;
+}
+
+.table-col-resizer:hover::after,
+.table-col-resizer.is-active::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: var(--blue);
+}
+
+.table-col-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--blue);
+  pointer-events: none;
+  z-index: 25;
+  display: none;
+}
+
+.table-width-badge {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  z-index: 26;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--paper-strong);
+  color: var(--text);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.table-width-badge.is-visible {
+  opacity: 0.95;
 }
 
 .markdown-table {
   width: 100%;
-  min-width: 760px;
+  min-width: 0;
   border-collapse: collapse;
   font-size: calc(13px * var(--font-scale));
   line-height: 1.55;
@@ -1539,6 +1712,7 @@ body.mermaid-modal-open {
 
 .markdown-table th,
 .markdown-table td {
+  position: relative;
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   padding: 9px 10px;

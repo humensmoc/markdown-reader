@@ -745,11 +745,12 @@ export class LiveEditor {
           (button as HTMLElement).onclick = e => { e.stopPropagation(); this.jumpCitation(number, cell.from); };
         });
         td.onmouseup = e => {
-          if (!window.getSelection()?.isCollapsed || this.selectingTable || (e.target as Element).closest("button,input,a,mark")) return;
+          if (!window.getSelection()?.isCollapsed || this.selectingTable || dom.classList.contains("is-resizing-width") || (e.target as Element).closest("button,input,a,mark,.table-col-resizer,.table-resize-edge")) return;
           this.openCell(td, model.from, r, c);
         };
       });
     });
+    requestAnimationFrame(() => { if (dom.isConnected) S.enhanceTables?.(dom); });
   }
   private mapCellText(td: HTMLElement, cell: TableCell) {
     const parsed = window.ReaderHighlightFormat.parse(cell.text), walker = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);

@@ -1934,6 +1934,7 @@ function renderReport(payload) {
   if (!window.ReaderController) requestAnnotationNormalization();
   updateActiveToc();
   void hydrateMermaid(reportContent);
+  enhanceTables(reportContent);
   applyBlockDragSetting();
   if (window.MeowWysiwyg?.refresh) {
     window.MeowWysiwyg.refresh();
@@ -4206,13 +4207,16 @@ function buildMermaidConfig() {
       signalTextColor: textColor,
       noteBkgColor: panelBackground,
       noteTextColor: textColor,
-      fontFamily
+      fontFamily,
+      fontSize: "14px"
     },
     flowchart: {
-      curve: "linear",
+      curve: "stepAfter",
       defaultRenderer: "dagre-wrapper",
-      nodeSpacing: 50,
-      rankSpacing: 50
+      nodeSpacing: 56,
+      rankSpacing: 56,
+      padding: 14,
+      wrappingWidth: 220
     }
   };
 }
@@ -4243,6 +4247,17 @@ function normalizeMermaidSvg(wrapper) {
   ) {
     svg.setAttribute("aria-label", "Mermaid diagram");
   }
+  svg.querySelectorAll(".node rect").forEach((rect) => {
+    const currentRx = Number(rect.getAttribute("rx") || 0);
+    if (!currentRx || currentRx < 6) {
+      rect.setAttribute("rx", "6");
+      rect.setAttribute("ry", "6");
+    }
+  });
+  svg.querySelectorAll(".flowchart-link, .edgePath path").forEach((edge) => {
+    edge.setAttribute("stroke-linejoin", "round");
+    edge.setAttribute("stroke-linecap", "round");
+  });
 }
 
 // Mermaid is ~3 MB, so it is fetched only the first time a document actually contains a diagram.
@@ -4779,6 +4794,278 @@ function renderTable(rows, context = {}) {
   table.appendChild(tbody);
   wrapper.appendChild(table);
   return wrapper;
+}
+
+const tableLayoutMemory = new Map();
+let tableResizeListenerBound = false;
+
+function getTableMemoryKey(table) {
+  const firstRow = table.tHead?.rows[0] || table.rows[0];
+  if (!firstRow) return "";
+  const headers = Array.from(firstRow.cells).map((cell) => (cell.textContent || "").trim()).join("|");
+  return `${firstRow.cells.length}:${headers.slice(0, 120)}`;
+}
+
+function getSafeTableMaxWidth(shell) {
+  const parent = shell.parentElement;
+  const proseWidth = parent?.clientWidth || 700;
+  if (!parent || typeof window === "undefined") return proseWidth;
+  const parentRect = parent.getBoundingClientRect();
+  if (!parentRect.width) return proseWidth;
+  const center = parentRect.left + parentRect.width / 2;
+  let leftBound = 24;
+  let rightBound = window.innerWidth - 24;
+  const tocDock = document.querySelector(".toc-dock:not(.collapsed)");
+  if (tocDock) {
+    const tocRect = tocDock.getBoundingClientRect();
+    if (tocRect.width > 0 && tocRect.height > 0) {
+      if (tocRect.left + tocRect.width / 2 < center) {
+        leftBound = Math.max(leftBound, tocRect.right + 16);
+      } else {
+        rightBound = Math.min(rightBound, tocRect.left - 16);
+      }
+    }
+  }
+  const clearance = Math.min(center - leftBound, rightBound - center);
+  return Math.max(proseWidth, Math.floor(clearance * 2));
+}
+
+function syncTableScrollable(wrap) {
+  const table = wrap?.querySelector("table.markdown-table");
+  if (!wrap || !table) return;
+  const scrollable = table.scrollWidth > wrap.clientWidth + 1;
+  wrap.classList.toggle("is-scrollable", scrollable);
+}
+
+function ensureTableColgroup(table) {
+  const firstRow = table.tHead?.rows[0] || table.rows[0];
+  if (!firstRow || !firstRow.cells.length) return [];
+  const colCount = firstRow.cells.length;
+  let colgroup = table.querySelector(":scope > colgroup");
+  if (!colgroup || colgroup.children.length !== colCount) {
+    colgroup?.remove();
+    colgroup = document.createElement("colgroup");
+    const widths = Array.from(firstRow.cells).map((cell) => Math.max(60, Math.round(cell.getBoundingClientRect().width || 110)));
+    for (const w of widths) {
+      const col = document.createElement("col");
+      col.style.width = `${w}px`;
+      colgroup.appendChild(col);
+    }
+    table.prepend(colgroup);
+  }
+  return Array.from(colgroup.children);
+}
+
+function applyTableLayoutWidth(shell, wrap, table, customWidth) {
+  const parent = shell.parentElement;
+  const proseWidth = parent?.clientWidth || 700;
+  const maxWidth = getSafeTableMaxWidth(shell);
+  const firstRow = table.tHead?.rows[0] || table.rows[0];
+  const colCount = firstRow ? firstRow.cells.length : 0;
+
+  let targetWidth = null;
+  if (typeof customWidth === "number" && Number.isFinite(customWidth)) {
+    const minWidth = Math.min(440, proseWidth);
+    targetWidth = Math.max(minWidth, Math.min(maxWidth, Math.round(customWidth)));
+  } else if (colCount >= 4 && maxWidth > proseWidth + 24) {
+    targetWidth = Math.min(Math.max(proseWidth, colCount * 165), maxWidth, 1120);
+  }
+
+  if (targetWidth && targetWidth > proseWidth + 2) {
+    shell.classList.add("is-breakout");
+    shell.style.width = `${targetWidth}px`;
+  } else if (typeof customWidth === "number" && targetWidth && targetWidth < proseWidth - 2) {
+    shell.classList.add("is-breakout");
+    shell.style.width = `${targetWidth}px`;
+  } else {
+    shell.classList.remove("is-breakout");
+    shell.style.width = "";
+  }
+  syncTableScrollable(wrap);
+}
+
+function enhanceSingleTable(wrap) {
+  if (!wrap) return;
+  const table = wrap.querySelector("table.markdown-table");
+  if (!table) return;
+  const shell = wrap.closest(".lp-table") || wrap;
+  const key = getTableMemoryKey(table);
+  const saved = key ? tableLayoutMemory.get(key) : null;
+
+  if (saved?.colWidths?.length) {
+    const cols = ensureTableColgroup(table);
+    if (cols.length === saved.colWidths.length) {
+      table.style.tableLayout = "fixed";
+      saved.colWidths.forEach((w, idx) => {
+        cols[idx].style.width = `${w}px`;
+      });
+    }
+  }
+
+  applyTableLayoutWidth(shell, wrap, table, saved?.width);
+
+  let badge = shell.querySelector(":scope > .table-width-badge");
+  if (!badge) {
+    badge = document.createElement("div");
+    badge.className = "table-width-badge";
+    shell.appendChild(badge);
+  }
+
+  let guide = shell.querySelector(":scope > .table-col-guide");
+  if (!guide) {
+    guide = document.createElement("div");
+    guide.className = "table-col-guide";
+    shell.appendChild(guide);
+  }
+
+  // Outer left/right width resize handles
+  if (!shell.querySelector(":scope > .table-resize-edge-left")) {
+    for (const side of ["left", "right"]) {
+      const handle = document.createElement("div");
+      handle.className = `table-resize-edge table-resize-edge-${side}`;
+      handle.title = "拖拽调整表格宽度（双击重置）";
+      handle.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const memKey = getTableMemoryKey(table);
+        if (memKey) {
+          const entry = tableLayoutMemory.get(memKey) || {};
+          delete entry.width;
+          delete entry.colWidths;
+          tableLayoutMemory.set(memKey, entry);
+        }
+        table.style.tableLayout = "";
+        table.querySelector(":scope > colgroup")?.remove();
+        applyTableLayoutWidth(shell, wrap, table, undefined);
+      });
+      handle.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startWidth = shell.getBoundingClientRect().width;
+        const proseWidth = shell.parentElement?.clientWidth || 700;
+        const maxWidth = getSafeTableMaxWidth(shell);
+        const minWidth = Math.min(440, proseWidth);
+        shell.classList.add("is-resizing-width");
+        handle.classList.add("is-active");
+        badge.classList.add("is-visible");
+        badge.textContent = `${Math.round(startWidth)}px`;
+
+        const onMove = (ev) => {
+          const dx = ev.clientX - startX;
+          const delta = side === "right" ? dx * 2 : -dx * 2;
+          const nextW = Math.max(minWidth, Math.min(maxWidth, Math.round(startWidth + delta)));
+          applyTableLayoutWidth(shell, wrap, table, nextW);
+          const diff = nextW - proseWidth;
+          badge.textContent = diff > 2 ? `${nextW}px (+${diff}px)` : `${nextW}px`;
+        };
+        const onUp = () => {
+          shell.classList.remove("is-resizing-width");
+          handle.classList.remove("is-active");
+          badge.classList.remove("is-visible");
+          const finalW = Math.round(shell.getBoundingClientRect().width);
+          const memKey = getTableMemoryKey(table);
+          if (memKey) {
+            const entry = tableLayoutMemory.get(memKey) || {};
+            entry.width = finalW;
+            tableLayoutMemory.set(memKey, entry);
+          }
+          syncTableScrollable(wrap);
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+      shell.appendChild(handle);
+    }
+  }
+
+  // Header column resizers
+  const headerRow = table.tHead?.rows[0] || table.rows[0];
+  if (headerRow && headerRow.cells.length > 1) {
+    Array.from(headerRow.cells).forEach((cell, colIndex) => {
+      if (colIndex === headerRow.cells.length - 1) return;
+      if (cell.querySelector(":scope > .table-col-resizer")) return;
+      const resizer = document.createElement("div");
+      resizer.className = "table-col-resizer";
+      resizer.title = "拖拽调整列宽";
+      resizer.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const cols = ensureTableColgroup(table);
+        table.style.tableLayout = "fixed";
+        const targetCol = cols[colIndex];
+        const nextCol = cols[colIndex + 1];
+        if (!targetCol) return;
+        const startX = e.clientX;
+        const startW = Math.max(60, Math.round(parseFloat(targetCol.style.width) || cell.getBoundingClientRect().width));
+        const nextStartW = nextCol ? Math.max(60, Math.round(parseFloat(nextCol.style.width) || headerRow.cells[colIndex + 1].getBoundingClientRect().width)) : 0;
+        const shellRect = shell.getBoundingClientRect();
+
+        shell.classList.add("is-resizing-width");
+        resizer.classList.add("is-active");
+        guide.style.display = "block";
+        guide.style.left = `${e.clientX - shellRect.left}px`;
+        badge.classList.add("is-visible");
+        badge.textContent = `${startW}px`;
+
+        const onMove = (ev) => {
+          const dx = ev.clientX - startX;
+          const newW = Math.max(60, Math.round(startW + dx));
+          const actualDx = newW - startW;
+          targetCol.style.width = `${newW}px`;
+          if (nextCol) {
+            nextCol.style.width = `${Math.max(60, Math.round(nextStartW - actualDx))}px`;
+          }
+          guide.style.left = `${ev.clientX - shellRect.left}px`;
+          badge.textContent = `${newW}px`;
+          syncTableScrollable(wrap);
+        };
+        const onUp = () => {
+          shell.classList.remove("is-resizing-width");
+          resizer.classList.remove("is-active");
+          guide.style.display = "none";
+          badge.classList.remove("is-visible");
+          const memKey = getTableMemoryKey(table);
+          if (memKey) {
+            const entry = tableLayoutMemory.get(memKey) || {};
+            entry.colWidths = cols.map((col) => Math.max(60, Math.round(parseFloat(col.style.width) || 100)));
+            tableLayoutMemory.set(memKey, entry);
+          }
+          syncTableScrollable(wrap);
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+      cell.appendChild(resizer);
+    });
+  }
+}
+
+function enhanceTables(root = reportContent) {
+  if (!root) return;
+  const wraps = root.matches?.(".table-wrap")
+    ? [root]
+    : Array.from(root.querySelectorAll(".table-wrap"));
+  for (const wrap of wraps) {
+    enhanceSingleTable(wrap);
+  }
+  if (!tableResizeListenerBound && typeof window !== "undefined") {
+    tableResizeListenerBound = true;
+    window.addEventListener("resize", () => {
+      document.querySelectorAll(".table-wrap").forEach((wrap) => {
+        const table = wrap.querySelector("table.markdown-table");
+        if (!table) return;
+        const shell = wrap.closest(".lp-table") || wrap;
+        const key = getTableMemoryKey(table);
+        const saved = key ? tableLayoutMemory.get(key) : null;
+        applyTableLayoutWidth(shell, wrap, table, saved?.width);
+      });
+    });
+  }
 }
 
 function tagMdRange(element, startLine, endLine) {
@@ -5550,6 +5837,7 @@ window.ReaderServices = {
   inline: (parent, text) => appendInlineMarkdown(parent, text, { fileKey: "document", footnotes: new Map() }),
   safeHtml: sanitizeHtmlToFragment,
   hydrateMermaid,
+  enhanceTables,
   annotationQuotes: getAnnotationChangeQuotes,
   selectionChanged: () => { window.ReaderHighlights?.captureSelection(); updateAnnotationAction(); },
   asides(text, headings, annotations) {
