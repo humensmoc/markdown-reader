@@ -1217,7 +1217,9 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
     const highlightFormatUri = webview
       .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "media", "highlightFormat.js"))
       .with({ query: `v=${cacheKey}` });
-    const liveCssUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "media", "livePreview.css"));
+    const liveCssUri = webview
+      .asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "media", "livePreview.css"))
+      .with({ query: `v=${cacheKey}` });
     const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
     const mathUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "media", "readerMath.js")).with({ query: `v=${cacheKey}` });
     const katexUri = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, "media", "katex", "katex.min.js"));

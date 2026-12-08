@@ -12,6 +12,8 @@ html.block-drag-enabled .live-preview .report-content { padding-left: 16px; }
 .lp-em { font-style: italic; }
 .lp-strike { text-decoration: line-through; }
 .lp-code { font-family: var(--vscode-editor-font-family, monospace); background: var(--blue-soft); border-radius: 3px; }
+.lp-heading .lp-code, .lp-heading code { background: transparent; border: 0; border-bottom: 0; border-radius: 0; box-shadow: none; padding: 0 1px; color: inherit; font-family: var(--vscode-editor-font-family, monospace); font-size: 0.92em; opacity: 0.92; text-decoration: none; }
+.lp-heading .lp-code * { text-decoration: none; }
 .lp-link { color: var(--text); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--text) 34%, transparent); padding-bottom: 1px; transition: border-color 0.15s ease, color 0.15s ease; }
 .lp-link::after { content: "\2009\2197"; font-size: 0.78em; color: var(--muted); opacity: 0.75; pointer-events: none; transition: color 0.15s ease, opacity 0.15s ease; }
 .lp-link:hover { border-bottom-color: var(--blue); }
