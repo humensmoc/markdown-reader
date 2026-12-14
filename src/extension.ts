@@ -28,6 +28,7 @@ type ViewerMessage =
     }
   | { type: "updateAnnotation"; annotationId?: string; comment?: string; status?: "open" | "pending_review" }
   | { type: "resolveAnnotation"; annotationId?: string }
+  | { type: "rejectAnnotation"; annotationId?: string; comment?: string }
   | { type: "deleteAnnotation"; annotationId?: string }
   | { type: "normalizeAnnotations"; annotationIds?: string[] }
   | { type: "requestReload" };
@@ -41,17 +42,24 @@ const lastAutoOpenAt = new Map<string, number>();
 const AUTO_OPEN_COOLDOWN_MS = 2000;
 const extensionActivatedAt = Date.now();
 const STARTUP_GRACE_MS = 1200;
+const ANNOTATION_ROUND_HISTORY_LIMIT = 3;
+
+function stringifyAnnotationMetadata(value: unknown): string {
+  // Metadata lives inside an HTML comment, so "-->" inside JSON strings must not close it.
+  return JSON.stringify(value).replace(/-->/g, "--\\u003e");
+}
 
 function buildAnnotationAiGuide(eol: string): string {
   return [
     "<!-- mr-annotation:ai-guide",
     'AI 操作指南：批注状态为 open（待处理）、pending_review（待验收）、resolved（已解决）。只处理 status 为 open 的批注；pending_review 等待用户验收，resolved 已归档，不要主动处理。',
-    '按最新批注要求完成修改后，在原批注元数据注释内使用单独字段记录结果（均为单行合法 JSON，换行请用 \\n）：',
-    '1. change_quotes：JSON 字符串数组，逐项记录所有与该批注直接相关、且能在修改后当前 Markdown 正文中精确匹配的新增或改写片段，用于正文高亮；若仅为删除或改动位于外部代码文件，写 [] 或省略。写入 change_quotes 时移除旧版 change_quote。',
-    '2. ai_changes：JSON 字符串或字符串数组，记录本轮实际改动内容摘要（包括正文改写、删除内容或外部文件修改），供验收与历史归档查看。',
-    '3. ai_reply：JSON 字符串，填写给用户的 AI 回复与说明。不要把 **AI 回复：** 写入下方的引用块正文，引用块仅保留用户批注。',
+    '按最新批注要求完成修改后，在原批注元数据注释内使用单独字段记录本轮结果（均为单行合法 JSON，换行请用 \\n）：',
+    '1. change_pairs：JSON 对象数组，逐处记录本轮正文改动 {"before": "改前原文", "after": "改后原文"}，用于正文内联 diff 与卡片前后对照。以整句或半句为单位；after 必须能在修改后的当前 Markdown 正文中精确匹配；纯新增时 before 写 ""；纯删除时把紧邻的保留文字同时写进 before 和 after，使 after 不为空。改动只在外部代码文件时写 []。',
+    '2. change_quotes：JSON 字符串数组，与 change_pairs 各项的 after 保持一致，用于兼容旧版本的正文高亮；写入 change_quotes 时移除旧版 change_quote。',
+    '3. ai_changes：JSON 字符串或字符串数组，记录本轮实际改动内容摘要（包括正文改写、删除内容或外部文件修改），供验收与历史归档查看。',
+    '4. ai_reply：JSON 字符串，填写给用户的 AI 回复与说明。不要把 **AI 回复：** 写入下方的引用块正文，引用块仅保留用户批注。',
     '完成后将 status 改为 "pending_review"；未完成处理时保持 "open" 并在 ai_reply 说明原因。禁止将 status 写成 "resolved" 或写入 resolved_at；只有用户点击“确认解决”才表示验收通过。保留批注 ID、原始选文和用户批注。',
-    '用户验收不通过时，会在编辑批注中补充要求并将 status 改回 "open"。已有 ai_reply / ai_changes 仅作为上轮参考；按最新要求重新处理并更新 change_quotes、ai_changes、ai_reply 以反映本轮结果，完成后再次设为 "pending_review"。',
+    '打回与轮次：用户点击“打回重做”时，插件会把上一轮的 change_pairs、change_quotes、ai_changes、ai_reply 归档进 rounds 并清空，同时把 round 加 1、在 round_request 写入用户本轮补充的要求，再将 status 改回 "open"。处理 round 大于 1 的批注时，结合原批注与 round_request 重新修改，只写入本轮的新字段；rounds 为历史轮次，仅作参考，不要修改或删除 round、round_request、rounds。',
     "-->"
   ].join(eol);
 }
@@ -737,6 +745,17 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
         return;
       }
 
+      if (message.type === "rejectAnnotation") {
+        try {
+          await this.rejectAnnotation(document, message);
+          await postToWebview({ type: "annotationRejected" });
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          await postToWebview({ type: "annotationError", message: detail });
+        }
+        return;
+      }
+
       if (message.type === "deleteAnnotation") {
         try {
           await this.deleteAnnotation(document, message);
@@ -1069,6 +1088,73 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
     await this.replaceAnnotationRange(document, start, end, "");
   }
 
+  private async rejectAnnotation(
+    document: vscode.TextDocument,
+    message: Extract<ViewerMessage, { type: "rejectAnnotation" }>
+  ): Promise<void> {
+    const annotationId = String(message.annotationId || "").trim();
+    const comment = String(message.comment || "").trim();
+    if (!annotationId || !comment) throw new Error("批注 ID 和打回要求不能为空。");
+    const content = document.getText();
+    const block = this.findAnnotationBlock(content, annotationId);
+    if (!block) throw new Error("没有在当前 Markdown 中找到这条批注。");
+    const metadata = block.metadata;
+    if (String(metadata.status || "open").toLowerCase() === "resolved") {
+      throw new Error("已解决的批注不能打回。");
+    }
+
+    const eol = content.includes("\r\n") ? "\r\n" : "\n";
+    const toList = (value: unknown): unknown[] =>
+      Array.isArray(value) ? value : value === undefined || value === null || value === "" ? [] : [value];
+    const visibleBlock = content.slice(block.metaEnd, block.end);
+    const replyMatch = /(?:\r?\n)>\s*\*\*AI\s*回复[：:]?\*\*[\s\S]*?(?=(?:\r?\n)?<!--\s*mr-annotation:end\s*-->)/i.exec(visibleBlock);
+    const legacyReply = replyMatch
+      ? replyMatch[0]
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\s*>\s?/, ""))
+        .join("\n")
+        .replace(/^\s*\*\*AI\s*回复[：:]?\*\*\s*/i, "")
+        .trim()
+      : "";
+    const round = Math.max(1, Math.floor(Number(metadata.round)) || 1);
+    const archived = {
+      round,
+      request: String(metadata.round_request || ""),
+      change_pairs: toList(metadata.change_pairs).filter((pair) => pair && typeof pair === "object"),
+      change_quotes: [...toList(metadata.change_quotes), ...toList(metadata.change_quote)].map(String).filter(Boolean),
+      ai_changes: toList(metadata.ai_changes).map(String).filter(Boolean),
+      ai_reply: String(metadata.ai_reply || legacyReply || ""),
+      result: "rejected",
+      at: new Date().toISOString()
+    };
+    const history = [...toList(metadata.rounds).filter((item) => item && typeof item === "object"), archived]
+      .slice(-ANNOTATION_ROUND_HISTORY_LIMIT);
+
+    const removedKeys = new Set([
+      "status", "resolved_at", "round", "round_request", "rounds",
+      "change_pairs", "change_quotes", "change_quote", "ai_changes", "ai_reply"
+    ]);
+    const metadataLines = content.slice(block.start, block.metaEnd)
+      .replace(/(?:\r?\n)?-->$/, "")
+      .split(/\r?\n/)
+      .filter((line) => {
+        const key = /^[ \t]*([a-z_][a-z0-9_]*):/i.exec(line)?.[1]?.toLowerCase();
+        return !key || !removedKeys.has(key);
+      });
+    metadataLines.push(
+      'status: "open"',
+      `round: ${round + 1}`,
+      `round_request: ${stringifyAnnotationMetadata(comment)}`,
+      `rounds: ${stringifyAnnotationMetadata(history)}`,
+      "-->"
+    );
+    const cleanVisible = replyMatch
+      ? visibleBlock.slice(0, replyMatch.index) + visibleBlock.slice(replyMatch.index + replyMatch[0].length)
+      : visibleBlock;
+    const replacement = `${metadataLines.join(eol)}${cleanVisible}`;
+    await this.replaceAnnotationRange(document, block.start, block.end, replacement, true);
+  }
+
   private async resolveAnnotation(
     document: vscode.TextDocument,
     message: Extract<ViewerMessage, { type: "resolveAnnotation" }>
@@ -1253,6 +1339,8 @@ export class ReportMarkdownEditorProvider implements vscode.CustomTextEditorProv
     <span id="openAnnotationCount" class="annotation-open-count" aria-live="polite">未解决批注 0</span>
     <button id="previousAnnotationButton" type="button" class="annotation-navigation-button" title="跳转到上一个未解决批注" aria-label="跳转到上一个未解决批注">上一条</button>
     <button id="nextAnnotationButton" type="button" class="annotation-navigation-button" title="跳转到下一个未解决批注" aria-label="跳转到下一个未解决批注">下一条</button>
+    <button id="annotationDiffBaseButton" type="button" class="annotation-navigation-button" title="切换对比基准：本轮改动 / 相对原文">本轮改动</button>
+    <button id="annotationDiffViewButton" type="button" class="annotation-navigation-button" title="切换正文显示：显示改动 / 只看新版">显示改动</button>
   </div>
   <div id="annotationHistoryRoot" class="annotation-history-root" hidden>
     <button id="annotationHistoryButton" type="button" class="editor-mode-btn annotation-history-button" aria-expanded="false" aria-controls="annotationHistoryPanel">已解决批注 0</button>

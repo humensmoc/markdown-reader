@@ -152,7 +152,64 @@ async function verify() {
   assert.equal(inlineItem.body, "去掉");
   assert.equal(inlineItem.reply, "已删除 `src/ui/WordsPanel.js` 副标题。");
 
-  console.log("Annotation workflow verification passed: pending review, reopen, resolve, guide upgrade, structured ai_reply/ai_changes, legacy inline reply, preservation and CRLF.");
+  // Rejecting archives the current round (change_pairs, reply) into rounds and opens the next round.
+  for (const eol of ["\n", "\r\n"]) {
+    const rounds = document([
+      "# 标题", "", "评价落在行为上。", "",
+      "<!-- mr-annotation:start",
+      'id: "round-1"',
+      'quote: "被嫌弃的是三种行为"',
+      'status: "pending_review"',
+      'change_pairs: [{"before":"被嫌弃的是三种行为：渣。","after":"评价落在行为上。"}]',
+      'change_quotes: ["评价落在行为上。"]',
+      'ai_changes: ["删掉例子"]',
+      'ai_reply: "已删去例子"',
+      'custom_field: "保留"',
+      "-->",
+      "> **批注：被嫌弃的是三种行为**",
+      ">",
+      "> 精简一下",
+      "<!-- mr-annotation:end -->"
+    ].join(eol));
+    let roundItem = parsed(rounds)[0];
+    assert.equal(roundItem.round, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(roundItem.changePairs)), [{ before: "被嫌弃的是三种行为：渣。", after: "评价落在行为上。" }]);
+    await provider.rejectAnnotation(rounds, { annotationId: "round-1", comment: "例子别删 --> 保留" });
+    roundItem = parsed(rounds)[0];
+    assert.equal(roundItem.status, "open");
+    assert.equal(roundItem.round, 2);
+    assert.equal(roundItem.roundRequest, "例子别删 --> 保留");
+    assert.equal(roundItem.body, "精简一下", "Original request stays in the blockquote");
+    assert.equal(roundItem.reply, "", "Current reply cleared after archiving");
+    assert.equal(roundItem.changePairs.length, 0);
+    assert.equal(roundItem.changeQuotes.length, 0);
+    assert.equal(roundItem.rounds.length, 1);
+    assert.equal(roundItem.rounds[0].round, 1);
+    assert.equal(roundItem.rounds[0].result, "rejected");
+    assert.equal(roundItem.rounds[0].aiReply, "已删去例子");
+    assert.equal(roundItem.rounds[0].changePairs[0].after, "评价落在行为上。");
+    assert(rounds.content.includes('custom_field: "保留"'));
+    assert(!/--> 保留/.test(rounds.content), "Escape comment terminators inside metadata");
+    assert.equal((rounds.content.match(/mr-annotation:ai-guide/g) || []).length, 1);
+    if (eol === "\r\n") assert(!/(?<!\r)\n/.test(rounds.content), "Preserve CRLF on reject");
+
+    for (let index = 0; index < 4; index += 1) {
+      await provider.rejectAnnotation(rounds, { annotationId: "round-1", comment: `第 ${index + 3} 轮要求` });
+    }
+    roundItem = parsed(rounds)[0];
+    assert.equal(roundItem.round, 6);
+    assert.equal(roundItem.rounds.length, 3, "Keep only the latest three archived rounds");
+    assert.deepEqual(Array.from(roundItem.rounds.map((entry) => entry.round)), [3, 4, 5]);
+    await provider.resolveAnnotation(rounds, { annotationId: "round-1" });
+    await assert.rejects(provider.rejectAnnotation(rounds, { annotationId: "round-1", comment: "再改" }));
+  }
+
+  // Character diff keeps shared text and reports deletions and insertions in order.
+  const ops = Array.from(frontend.computeAnnotationTextDiff("A、B、C。", "A。")).map((op) => `${op.type}:${op.text}`);
+  assert.deepEqual(ops, ["equal:A", "delete:、B、C", "equal:。"]);
+  assert.deepEqual(Array.from(frontend.computeAnnotationTextDiff("", "新增")).map((op) => op.type), ["insert"]);
+
+  console.log("Annotation workflow verification passed: pending review, reopen, reject rounds, resolve, guide upgrade, structured ai_reply/ai_changes, legacy inline reply, text diff, preservation and CRLF.");
 }
 
 verify().catch((error) => { console.error(error); process.exitCode = 1; });

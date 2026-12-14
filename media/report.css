@@ -2012,8 +2012,7 @@ body.mermaid-modal-open {
 
 .annotation-history-field.is-reply > div {
   padding: 8px 9px;
-  border: 1px solid color-mix(in srgb, #f59e0b 48%, var(--line-strong));
-  border-left: 4px solid #f59e0b;
+  border: 1px solid color-mix(in srgb, #f59e0b 35%, var(--line));
   border-radius: 7px;
   background: color-mix(in srgb, #f59e0b 8%, var(--paper));
   color: var(--text);
@@ -2088,7 +2087,7 @@ body.editor-mode .annotation-dock {
   position: absolute;
   left: 0;
   width: 100%;
-  max-height: min(300px, calc(100vh - 40px));
+  max-height: min(440px, calc(100vh - 40px));
   padding: 11px 12px;
   overflow: auto;
   border: 1px solid color-mix(in srgb, var(--blue) 35%, var(--line-strong));
@@ -2196,77 +2195,232 @@ body.editor-mode .annotation-dock {
   margin-bottom: 0;
 }
 
-.annotation-card-changes {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, #f2c94c 48%, var(--line-strong));
-  border-left: 3px solid color-mix(in srgb, #f2c94c 78%, var(--line-strong));
-  border-radius: 7px;
-  background: color-mix(in srgb, #f2c94c 9%, var(--paper));
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.annotation-card-changes > strong {
-  display: inline-block;
-  margin-bottom: 5px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, #f2c94c 22%, transparent);
-  color: color-mix(in srgb, #f2c94c 82%, var(--text));
-  font-size: 11px;
-  letter-spacing: 0.02em;
-}
-
-.annotation-card-changes p {
-  margin: 0 0 6px;
-}
-
-.annotation-card-changes p:last-child {
-  margin-bottom: 0;
-}
-
+.annotation-card-request,
+.annotation-card-changes,
 .annotation-card-reply {
-  margin-top: 10px;
-  padding: 9px 10px;
-  border: 1px solid color-mix(in srgb, #f59e0b 58%, var(--line-strong));
-  border-left: 4px solid #f59e0b;
-  border-radius: 7px;
-  background: color-mix(in srgb, #f59e0b 10%, var(--paper));
+  margin-top: 9px;
   font-size: 12px;
   line-height: 1.5;
 }
 
+.annotation-card-request > strong,
+.annotation-card-changes > strong,
 .annotation-card-reply > strong {
-  display: inline-block;
-  margin-bottom: 6px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, #f59e0b 22%, transparent);
-  color: #f59e0b;
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
   font-size: 11px;
-  letter-spacing: 0.02em;
+  font-weight: 600;
 }
 
+.annotation-card-request p,
+.annotation-card-changes p,
 .annotation-card-reply p {
   margin: 0 0 6px;
 }
 
-.annotation-resolve-button {
+.annotation-card-request p:last-child,
+.annotation-card-changes p:last-child,
+.annotation-card-reply p:last-child {
+  margin-bottom: 0;
+}
+
+.annotation-card-changes {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+}
+
+.annotation-card-reply {
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, #f59e0b 35%, var(--line));
+  border-radius: 7px;
+  background: color-mix(in srgb, #f59e0b 7%, var(--paper));
+}
+
+.annotation-card-reply > strong {
+  color: color-mix(in srgb, #f59e0b 80%, var(--text));
+}
+
+.annotation-diff-block {
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+  cursor: pointer;
+  outline: 0;
+}
+
+.annotation-diff-block:hover {
+  border-color: var(--line-strong);
+}
+
+.annotation-diff-block:focus-visible,
+.annotation-diff-block.is-current {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 1px var(--blue);
+}
+
+.annotation-diff-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.annotation-diff-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 4px;
+  padding: 3px 8px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.annotation-diff-row.is-del {
+  background: color-mix(in srgb, #f85149 14%, transparent);
+  color: color-mix(in srgb, #f85149 70%, var(--text));
+}
+
+.annotation-diff-row.is-add {
+  background: color-mix(in srgb, #3fb950 14%, transparent);
+  color: color-mix(in srgb, #3fb950 65%, var(--text));
+}
+
+.annotation-diff-text {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.annotation-diff-block.is-current .annotation-diff-text {
+  -webkit-line-clamp: unset;
+}
+
+.annotation-diff-block.is-missing .annotation-diff-row {
+  opacity: 0.6;
+}
+
+.annotation-diff-note {
+  margin: 0;
+  padding: 3px 8px;
+  border-top: 1px solid var(--line);
+  color: var(--blue);
+  font-size: 11px;
+}
+
+.annotation-round-history {
+  margin-top: 9px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.annotation-round-history > summary {
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.annotation-round {
+  margin-top: 8px;
+}
+
+.annotation-round-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.annotation-round-request,
+.annotation-round-reply {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.annotation-round-history .annotation-diff-row {
+  opacity: 0.75;
+}
+
+.annotation-history-round {
+  margin-top: 10px;
+}
+
+.annotation-reject-input {
+  display: block;
+  box-sizing: border-box;
   width: 100%;
   margin-top: 10px;
-  padding: 5px 8px;
-  border: 1px solid color-mix(in srgb, var(--blue) 38%, var(--line-strong));
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--blue) 10%, var(--paper));
-  color: var(--blue);
+  background: var(--paper);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.annotation-reject-input:focus {
+  border-color: var(--blue);
+  outline: 0;
+}
+
+.annotation-reject-error {
+  margin: 4px 0 0;
+  color: #f85149;
+  font-size: 11px;
+}
+
+.annotation-card-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.annotation-reject-button,
+.annotation-resolve-button {
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
 }
 
-.annotation-resolve-button:hover {
+.annotation-reject-button:hover {
   background: var(--blue-soft);
+}
+
+.annotation-resolve-button {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: #fff;
+}
+
+.annotation-resolve-button:hover {
+  background: color-mix(in srgb, var(--blue) 85%, #000);
+}
+
+.annotation-card-footer:only-child,
+.annotation-card-footer > .annotation-resolve-button:only-child {
+  flex: 1;
 }
 
 .has-annotation {
@@ -3100,3 +3254,80 @@ mark.reading-native-highlight { background: #ffe68b; color: #262015; border-radi
 .reader-math-display .katex-display > .katex { text-align: left; }
 .reader-math .katex { font-size: 1.1em; text-indent: 0; }
 .reader-math-error { font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Annotation change diff in the document body */
+mark.annotation-diff-eq,
+mark.annotation-diff-past,
+mark.annotation-diff-plain {
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+}
+
+mark.annotation-diff-add {
+  background: color-mix(in srgb, #3fb950 22%, transparent);
+  color: inherit;
+}
+
+.annotation-diff-del {
+  cursor: pointer;
+}
+
+.annotation-diff-del::before {
+  content: attr(data-text);
+  border-radius: 2px;
+  background: color-mix(in srgb, #f85149 18%, transparent);
+  color: color-mix(in srgb, #f85149 75%, var(--text));
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, #f85149 70%, transparent);
+}
+
+mark.annotation-highlight[data-change-key] {
+  cursor: pointer;
+}
+
+mark.annotation-diff-add.is-active {
+  background: color-mix(in srgb, #3fb950 32%, transparent);
+  box-shadow: none;
+}
+
+mark.annotation-diff-eq.is-active,
+mark.annotation-diff-past.is-active {
+  background: color-mix(in srgb, #f2c94c 20%, transparent);
+  box-shadow: none;
+}
+
+.report-content.has-active-annotation mark.annotation-highlight:not(.is-active),
+.report-content.has-active-annotation .annotation-diff-del:not(.is-active) {
+  opacity: 0.45;
+}
+
+mark.annotation-highlight.is-current,
+.annotation-diff-del.is-current::before {
+  box-shadow: inset 0 -2px 0 var(--blue);
+}
+
+.annotation-dock.has-active-annotation .annotation-card:not(.is-active) {
+  opacity: 0.6;
+}
+
+body.annotation-diff-clean .annotation-diff-del {
+  display: none;
+}
+
+body.annotation-diff-clean mark.annotation-diff-add,
+body.annotation-diff-clean mark.annotation-diff-eq,
+body.annotation-diff-clean mark.annotation-diff-past {
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+}
+
+body.annotation-diff-clean mark.annotation-highlight.is-active {
+  background: color-mix(in srgb, #f2c94c 30%, transparent);
+}
+
+.annotation-jump-flash {
+  animation: annotation-jump-flash 1.4s ease;
+}
+
+@keyframes annotation-jump-flash {
+  0%, 40% { background: color-mix(in srgb, #f2c94c 35%, transparent); }
+  100% { background: transparent; }
+}

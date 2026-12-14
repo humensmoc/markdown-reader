@@ -1,5 +1,5 @@
 const hostVscode = typeof acquireVsCodeApi === "function" ? acquireVsCodeApi() : null;
-const liveBusiness = new Set(["addAnnotation", "updateAnnotation", "resolveAnnotation", "deleteAnnotation", "normalizeAnnotations", "saveReadingHighlight", "deleteReadingHighlight"]);
+const liveBusiness = new Set(["addAnnotation", "updateAnnotation", "resolveAnnotation", "rejectAnnotation", "deleteAnnotation", "normalizeAnnotations", "saveReadingHighlight", "deleteReadingHighlight"]);
 const vscode = { postMessage(message) {
   if (window.ReaderController && liveBusiness.has(message.type)) window.ReaderController.send(message);
   else hostVscode?.postMessage(message);
@@ -15,6 +15,8 @@ const annotationNavigationRoot = document.getElementById("annotationNavigationRo
 const openAnnotationCount = document.getElementById("openAnnotationCount");
 const previousAnnotationButton = document.getElementById("previousAnnotationButton");
 const nextAnnotationButton = document.getElementById("nextAnnotationButton");
+const annotationDiffBaseButton = document.getElementById("annotationDiffBaseButton");
+const annotationDiffViewButton = document.getElementById("annotationDiffViewButton");
 const annotationHistoryRoot = document.getElementById("annotationHistoryRoot");
 const annotationHistoryButton = document.getElementById("annotationHistoryButton");
 const annotationHistoryPanel = document.getElementById("annotationHistoryPanel");
@@ -61,6 +63,9 @@ let annotationAction = null;
 let annotationDialog = null;
 let annotationToastTimer = null;
 let renderedAnnotations = [];
+let activeAnnotationChangeKey = "";
+let annotationDiffBase = "round";
+let annotationDiffView = "diff";
 let currentImageContext = { images: {}, missing: new Set(), imageBaseUri: "", vaultBaseUri: "" };
 let annotationPositionFrame = null;
 let lastAnnotationNormalizationKey = "";
@@ -195,6 +200,10 @@ window.addEventListener("message", (event) => {
   if (message?.type === "annotationResolved") {
     closeAnnotationDialog();
     showAnnotationToast("批注已解决并归档");
+  }
+  if (message?.type === "annotationRejected") {
+    closeAnnotationDialog();
+    showAnnotationToast("已打回，等待 AI 重新处理");
   }
   if (message?.type === "annotationDeleted") {
     closeAnnotationDialog();
@@ -2175,6 +2184,17 @@ function initAnnotationHistory() {
 function initAnnotationNavigation() {
   previousAnnotationButton?.addEventListener("click", () => navigateOpenAnnotation(-1));
   nextAnnotationButton?.addEventListener("click", () => navigateOpenAnnotation(1));
+  annotationDiffBaseButton?.addEventListener("click", () => {
+    annotationDiffBase = annotationDiffBase === "original" ? "round" : "original";
+    updateAnnotationDiffButtons();
+    refreshAnnotationDiffHighlights();
+  });
+  annotationDiffViewButton?.addEventListener("click", () => {
+    annotationDiffView = annotationDiffView === "clean" ? "diff" : "clean";
+    updateAnnotationDiffButtons();
+  });
+  reportContent?.addEventListener("click", handleAnnotationContentClick);
+  updateAnnotationDiffButtons();
 }
 
 function navigateOpenAnnotation(direction) {
@@ -2458,9 +2478,12 @@ function renderAnnotationQuoteLine(line) {
 }
 
 function getAnnotationChangeQuotes(annotation) {
+  const pastRounds = Array.isArray(annotation?.rounds) ? [...annotation.rounds].reverse() : [];
   const quotes = [
+    ...(Array.isArray(annotation?.changePairs) ? annotation.changePairs.map((pair) => pair.after) : []),
     ...(Array.isArray(annotation?.changeQuotes) ? annotation.changeQuotes : []),
-    annotation?.changeQuote
+    annotation?.changeQuote,
+    ...pastRounds.flatMap((entry) => [...entry.changePairs.map((pair) => pair.after), ...entry.changeQuotes])
   ];
   const changes = Array.from(new Set(quotes.map((quote) => String(quote || "").trim()).filter(Boolean)));
   return changes.length ? changes : [String(annotation?.quote || "").trim()].filter(Boolean);
@@ -2583,10 +2606,297 @@ function getAnnotationTextNodes(anchor) {
   return nodes;
 }
 
+function normalizeAnnotationList(value) {
+  const list = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
+  return Array.from(new Set(list.map((item) => String(item || "").trim()).filter(Boolean)));
+}
+
+function normalizeAnnotationChangePairs(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((pair) => pair && typeof pair === "object")
+    .map((pair) => ({ before: String(pair.before || ""), after: String(pair.after || "") }))
+    .filter((pair) => pair.before.trim() || pair.after.trim());
+}
+
+function normalizeAnnotationRounds(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((entry) => entry && typeof entry === "object")
+    .map((entry, index) => ({
+      round: Math.max(1, Math.floor(Number(entry.round)) || index + 1),
+      request: String(entry.request || "").trim(),
+      changePairs: normalizeAnnotationChangePairs(entry.change_pairs),
+      changeQuotes: normalizeAnnotationList(entry.change_quotes),
+      aiChanges: normalizeAnnotationList(entry.ai_changes),
+      aiReply: String(entry.ai_reply || "").trim(),
+      result: String(entry.result || "rejected"),
+      at: String(entry.at || "")
+    }))
+    .sort((left, right) => left.round - right.round);
+}
+
+function formatAnnotationTime(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "";
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function getAnnotationOriginalBefore(annotation, item) {
+  let text = item.before;
+  const earlier = (annotation.rounds || []).filter((entry) => entry.round < item.round).sort((left, right) => right.round - left.round);
+  for (const entry of earlier) {
+    for (const pair of entry.changePairs) {
+      if (pair.after && text.includes(pair.after)) text = text.replace(pair.after, pair.before);
+    }
+  }
+  return text;
+}
+
+function createAnnotationDiffItems(annotation) {
+  const items = [];
+  const addRound = (round, pairs, quotes, result) => {
+    if (pairs.length) {
+      pairs.forEach((pair, index) => items.push({
+        key: `${annotation.id}::r${round}::${index}`,
+        round,
+        index: index + 1,
+        before: pair.before,
+        after: pair.after,
+        result,
+        legacy: false,
+        elements: [],
+        blockElements: [],
+        found: false
+      }));
+    } else {
+      quotes.forEach((quote, index) => items.push({
+        key: `${annotation.id}::r${round}::q${index}`,
+        round,
+        index: index + 1,
+        before: "",
+        after: quote,
+        result,
+        legacy: true,
+        elements: [],
+        blockElements: [],
+        found: false
+      }));
+    }
+  };
+  addRound(
+    annotation.round || 1,
+    annotation.changePairs || [],
+    normalizeAnnotationList([...(annotation.changeQuotes || []), annotation.changeQuote]),
+    annotation.status === "resolved" ? "accepted" : "current"
+  );
+  for (const entry of annotation.rounds || []) addRound(entry.round, entry.changePairs, entry.changeQuotes, entry.result);
+  for (const item of items) item.originalBefore = getAnnotationOriginalBefore(annotation, item);
+  return items;
+}
+
+function findAnnotationSuccessor(annotation, item) {
+  const later = (annotation.diffItems || [])
+    .filter((candidate) => candidate.round > item.round && candidate.found)
+    .sort((left, right) => left.round - right.round);
+  return later.find((candidate) => item.after && candidate.before.includes(item.after))
+    || later.find((candidate) => item.after && candidate.after.includes(item.after))
+    || null;
+}
+
+function computeAnnotationTextDiff(before, after) {
+  const a = String(before || "");
+  const b = String(after || "");
+  if (!a) return b ? [{ type: "insert", text: b }] : [];
+  if (!b) return [{ type: "delete", text: a }];
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix += 1;
+  const left = a.slice(prefix, a.length - suffix);
+  const right = b.slice(prefix, b.length - suffix);
+  let middle = [];
+  if (!left || !right || left.length * right.length > 250000) {
+    if (left) middle.push({ type: "delete", text: left });
+    if (right) middle.push({ type: "insert", text: right });
+  } else {
+    const width = right.length + 1;
+    const table = new Uint32Array((left.length + 1) * width);
+    for (let i = left.length - 1; i >= 0; i -= 1) {
+      for (let j = right.length - 1; j >= 0; j -= 1) {
+        table[i * width + j] = left[i] === right[j]
+          ? table[(i + 1) * width + j + 1] + 1
+          : Math.max(table[(i + 1) * width + j], table[i * width + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    const push = (type, char) => {
+      const last = middle.at(-1);
+      if (last?.type === type) last.text += char;
+      else middle.push({ type, text: char });
+    };
+    while (i < left.length && j < right.length) {
+      if (left[i] === right[j]) { push("equal", left[i]); i += 1; j += 1; }
+      else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) { push("delete", left[i]); i += 1; }
+      else { push("insert", right[j]); j += 1; }
+    }
+    while (i < left.length) { push("delete", left[i]); i += 1; }
+    while (j < right.length) { push("insert", right[j]); j += 1; }
+    // Tiny shared fragments between edits read as noise; fold them into the surrounding change.
+    middle = middle.flatMap((op, index) => op.type === "equal" && op.text.length <= 2 && index > 0 && index < middle.length - 1
+      ? [{ type: "delete", text: op.text }, { type: "insert", text: op.text }]
+      : [op]);
+    const merged = [];
+    let pendingDelete = "";
+    let pendingInsert = "";
+    const flush = () => {
+      if (pendingDelete) merged.push({ type: "delete", text: pendingDelete });
+      if (pendingInsert) merged.push({ type: "insert", text: pendingInsert });
+      pendingDelete = "";
+      pendingInsert = "";
+    };
+    for (const op of middle) {
+      if (op.type === "delete") pendingDelete += op.text;
+      else if (op.type === "insert") pendingInsert += op.text;
+      else { flush(); merged.push(op); }
+    }
+    flush();
+    middle = merged;
+  }
+  return [
+    ...(prefix ? [{ type: "equal", text: a.slice(0, prefix) }] : []),
+    ...middle,
+    ...(suffix ? [{ type: "equal", text: a.slice(a.length - suffix) }] : [])
+  ];
+}
+
+function decorateAnnotationDiffElement(element, annotation, item, kind) {
+  element.classList.add("annotation-highlight", `annotation-diff-${kind}`);
+  element.dataset.annotationId = annotation.id;
+  if (item) element.dataset.changeKey = item.key;
+  return element;
+}
+
+function wrapAnnotationTextRange(anchor, start, end, decorate) {
+  const marks = [];
+  if (end <= start) return marks;
+  let cursor = 0;
+  for (const node of getAnnotationTextNodes(anchor)) {
+    const nodeStart = cursor;
+    const nodeEnd = cursor + node.data.length;
+    cursor = nodeEnd;
+    const from = Math.max(start, nodeStart);
+    const to = Math.min(end, nodeEnd);
+    if (from >= to) continue;
+    node.splitText(to - nodeStart);
+    const selected = node.splitText(from - nodeStart);
+    const mark = document.createElement("mark");
+    selected.replaceWith(mark);
+    mark.appendChild(selected);
+    marks.push(decorate(mark));
+  }
+  return marks;
+}
+
+function insertAnnotationDeletion(anchor, position, text, decorate) {
+  const deletion = document.createElement("span");
+  deletion.dataset.text = text;
+  deletion.title = `删除：${text}`;
+  deletion.setAttribute("aria-label", `删除：${text}`);
+  decorate(deletion);
+  const nodes = getAnnotationTextNodes(anchor);
+  let cursor = 0;
+  for (const [index, node] of nodes.entries()) {
+    const nodeStart = cursor;
+    const nodeEnd = cursor + node.data.length;
+    cursor = nodeEnd;
+    if (position > nodeEnd || (position === nodeEnd && index < nodes.length - 1)) continue;
+    const offset = position - nodeStart;
+    if (offset <= 0) node.before(deletion);
+    else if (offset >= node.data.length) node.after(deletion);
+    else node.splitText(offset).before(deletion);
+    return deletion;
+  }
+  anchor.appendChild(deletion);
+  return deletion;
+}
+
+function isAnnotationTextRangeHighlighted(anchor, start, end) {
+  let cursor = 0;
+  for (const node of getAnnotationTextNodes(anchor)) {
+    const nodeStart = cursor;
+    cursor += node.data.length;
+    if (cursor <= start || nodeStart >= end) continue;
+    if (node.parentElement?.closest("mark.annotation-highlight")) return true;
+  }
+  return false;
+}
+
+function renderAnnotationDiffItem(anchor, annotation, item) {
+  const rawText = getAnnotationTextNodes(anchor).map((node) => node.data).join("");
+  const start = rawText.indexOf(item.after);
+  if (start < 0) {
+    // Whitespace or inline-markup differences: fall back to a whole-span highlight without inner diff.
+    const marks = highlightTextInAnnotationAnchor(anchor, item.after, annotation.id);
+    for (const mark of marks) decorateAnnotationDiffElement(mark, annotation, item, item.legacy ? "plain" : "add");
+    return marks;
+  }
+  const end = start + item.after.length;
+  if (isAnnotationTextRangeHighlighted(anchor, start, end)) return [];
+  const isCurrent = item.round === annotation.round;
+  const showDiff = !item.legacy && (isCurrent || annotationDiffBase === "original");
+  if (!showDiff) {
+    return wrapAnnotationTextRange(anchor, start, end, (mark) => decorateAnnotationDiffElement(mark, annotation, item, item.legacy ? "plain" : "past"));
+  }
+  const base = annotationDiffBase === "original" ? item.originalBefore : item.before;
+  const ranges = [];
+  const deletions = [];
+  let position = 0;
+  for (const op of computeAnnotationTextDiff(base, item.after)) {
+    if (op.type === "delete") {
+      deletions.push({ position, text: op.text });
+      continue;
+    }
+    ranges.push({ start: position, end: position + op.text.length, kind: op.type === "insert" ? "add" : "eq" });
+    position += op.text.length;
+  }
+  const elements = [];
+  for (const deletion of deletions) {
+    elements.push(insertAnnotationDeletion(anchor, start + deletion.position, deletion.text, (element) => decorateAnnotationDiffElement(element, annotation, item, "del")));
+  }
+  for (const range of ranges) {
+    elements.push(...wrapAnnotationTextRange(anchor, start + range.start, start + range.end, (mark) => decorateAnnotationDiffElement(mark, annotation, item, range.kind)));
+  }
+  return elements;
+}
+
 function highlightAnnotationQuote(annotation) {
   if (window.LivePreview) return [];
   const allHighlights = [];
   annotation.anchorElements = [];
+  const items = annotation.diffItems || [];
+  if (items.length) {
+    const ordered = [
+      ...items.filter((item) => item.round === annotation.round),
+      ...items.filter((item) => item.round !== annotation.round).sort((left, right) => right.round - left.round)
+    ];
+    for (const item of ordered) {
+      item.elements = [];
+      item.found = false;
+      if (!item.after.trim()) continue;
+      const match = findAnnotationQuoteMatch(annotation, item.after);
+      if (!match) continue;
+      const elements = renderAnnotationDiffItem(match.target, annotation, item);
+      if (!elements.length) continue;
+      item.found = true;
+      item.elements = elements;
+      annotation.anchorElements.push(match.target);
+      allHighlights.push(...elements);
+    }
+    return allHighlights;
+  }
   for (const rawQuote of getAnnotationChangeQuotes(annotation)) {
     const match = findAnnotationQuoteMatch(annotation, rawQuote);
     if (!match) continue;
@@ -2663,16 +2973,231 @@ function highlightTextInAnnotationAnchor(anchor, highlightQuote, annotationId) {
   return highlights;
 }
 
-function activateAnnotation(annotation, { scrollToAnchor = false } = {}) {
+function activateAnnotation(annotation, { scrollToAnchor = false, changeKey = "", pinnedBlockKey = "" } = {}) {
   for (const item of renderedAnnotations) {
     const active = item === annotation;
     item.cardElement?.classList.toggle("is-active", active);
     item.markerElement?.classList.toggle("is-active", active);
     for (const highlight of item.highlightElements || []) highlight.classList.toggle("is-active", active);
+    for (const diffItem of item.diffItems || []) {
+      const current = active && Boolean(changeKey) && diffItem.key === changeKey;
+      for (const element of diffItem.elements || []) element.classList.toggle("is-current", current);
+      for (const block of diffItem.blockElements || []) {
+        block.classList.toggle("is-current", active && Boolean(changeKey) && (diffItem.key === changeKey || diffItem.key === pinnedBlockKey));
+      }
+    }
   }
+  activeAnnotationChangeKey = changeKey;
+  reportContent?.classList.add("has-active-annotation");
+  annotationDock?.classList.add("has-active-annotation");
   if (scrollToAnchor) {
-    scrollTargetIntoViewWithLazyImages(annotation.anchorElement, { block: "center", behavior: "smooth" });
+    const target = (changeKey && annotation.diffItems?.find((item) => item.key === changeKey)?.elements?.[0]) || annotation.anchorElement;
+    scrollTargetIntoViewWithLazyImages(target, { block: "center", behavior: "smooth" });
     scheduleAnnotationPositions();
+  }
+}
+
+function deactivateAnnotations() {
+  activeAnnotationChangeKey = "";
+  reportContent?.classList.remove("has-active-annotation");
+  annotationDock?.classList.remove("has-active-annotation");
+  for (const item of renderedAnnotations) {
+    item.cardElement?.classList.remove("is-active");
+    item.markerElement?.classList.remove("is-active");
+    for (const highlight of item.highlightElements || []) highlight.classList.remove("is-active", "is-current");
+    for (const diffItem of item.diffItems || []) {
+      for (const block of diffItem.blockElements || []) block.classList.remove("is-current");
+    }
+  }
+}
+
+function selectAnnotationChange(annotation, item, { scroll = true } = {}) {
+  for (const block of annotation.cardElement?.querySelectorAll(".annotation-diff-note") || []) block.remove();
+  if (item.found) {
+    activateAnnotation(annotation, { scrollToAnchor: scroll, changeKey: item.key });
+    return;
+  }
+  const successor = findAnnotationSuccessor(annotation, item);
+  const firstBlock = item.blockElements[0];
+  if (successor) {
+    activateAnnotation(annotation, { scrollToAnchor: scroll, changeKey: successor.key, pinnedBlockKey: item.key });
+  } else {
+    activateAnnotation(annotation, { scrollToAnchor: scroll, pinnedBlockKey: item.key });
+    for (const block of item.blockElements) block.classList.add("is-current");
+  }
+  if (firstBlock) {
+    const note = document.createElement("p");
+    note.className = "annotation-diff-note";
+    note.textContent = successor ? `已定位到接替它的第 ${successor.round} 轮改动` : "这处改动已不在正文中";
+    firstBlock.appendChild(note);
+  }
+}
+
+function updateAnnotationDiffBlockStates(annotation) {
+  for (const item of annotation.diffItems || []) {
+    let label = "";
+    if (!item.found) {
+      const successor = findAnnotationSuccessor(annotation, item);
+      if (successor) label = successor.before.includes(item.after) ? `已被第 ${successor.round} 轮改写` : `已并入第 ${successor.round} 轮`;
+      else label = item.round === annotation.round ? "未在正文找到" : "已不在正文";
+    } else if (item.round !== annotation.round) {
+      label = "仍在正文";
+    }
+    for (const block of item.blockElements || []) {
+      block.classList.toggle("is-missing", !item.found);
+      const state = block.querySelector(".annotation-diff-state");
+      if (state) state.textContent = label;
+    }
+  }
+}
+
+function createAnnotationDiffBlock(annotation, item, { onSelect } = {}) {
+  const block = document.createElement("div");
+  block.className = "annotation-diff-block";
+  block.dataset.changeKey = item.key;
+  block.tabIndex = 0;
+  const head = document.createElement("div");
+  head.className = "annotation-diff-head";
+  const title = document.createElement("span");
+  title.textContent = `改动 ${item.index}`;
+  const state = document.createElement("span");
+  state.className = "annotation-diff-state";
+  head.append(title, state);
+  block.appendChild(head);
+  for (const [kind, sign, text] of [["del", "-", item.before], ["add", "+", item.after]]) {
+    if (!text.trim()) continue;
+    const row = document.createElement("div");
+    row.className = `annotation-diff-row is-${kind}`;
+    const signElement = document.createElement("span");
+    signElement.className = "annotation-diff-sign";
+    signElement.textContent = sign;
+    const textElement = document.createElement("span");
+    textElement.className = "annotation-diff-text";
+    textElement.textContent = text;
+    row.append(signElement, textElement);
+    block.appendChild(row);
+  }
+  const select = (event) => {
+    event.stopPropagation();
+    if (onSelect) onSelect();
+    else selectAnnotationChange(annotation, item);
+  };
+  block.addEventListener("click", select);
+  block.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      select(event);
+    }
+  });
+  item.blockElements.push(block);
+  return block;
+}
+
+function createAnnotationChangesSummary(changes) {
+  const element = document.createElement("div");
+  element.className = "annotation-card-changes";
+  const label = document.createElement("strong");
+  label.textContent = "AI 改动内容";
+  element.appendChild(label);
+  appendAnnotationMarkdown(element, changes.join("\n\n"));
+  return element;
+}
+
+function createAnnotationReply(text) {
+  const element = document.createElement("div");
+  element.className = "annotation-card-reply";
+  const label = document.createElement("strong");
+  label.textContent = "AI 回复";
+  element.appendChild(label);
+  appendAnnotationMarkdown(element, text);
+  return element;
+}
+
+function createAnnotationRoundHistory(annotation) {
+  const details = document.createElement("details");
+  details.className = "annotation-round-history";
+  const summary = document.createElement("summary");
+  summary.textContent = `历史轮次 ${annotation.rounds.length}`;
+  details.appendChild(summary);
+  details.addEventListener("toggle", scheduleAnnotationPositions);
+  for (const entry of [...annotation.rounds].reverse()) {
+    const section = document.createElement("section");
+    section.className = "annotation-round";
+    const head = document.createElement("div");
+    head.className = "annotation-round-head";
+    const label = document.createElement("span");
+    label.textContent = `第 ${entry.round} 轮 · ${entry.result === "rejected" ? "已打回" : "已归档"}`;
+    const time = document.createElement("span");
+    time.textContent = formatAnnotationTime(entry.at);
+    head.append(label, time);
+    section.appendChild(head);
+    if (entry.request) {
+      const request = document.createElement("p");
+      request.className = "annotation-round-request";
+      request.textContent = `要求：${entry.request}`;
+      section.appendChild(request);
+    }
+    const items = (annotation.diffItems || []).filter((item) => item.round === entry.round && !item.legacy);
+    if (items.length) {
+      for (const item of items) section.appendChild(createAnnotationDiffBlock(annotation, item));
+    } else if (entry.aiChanges.length) {
+      section.appendChild(createAnnotationChangesSummary(entry.aiChanges));
+    }
+    if (entry.aiReply) {
+      const reply = document.createElement("p");
+      reply.className = "annotation-round-reply";
+      reply.textContent = `AI 回复：${entry.aiReply}`;
+      section.appendChild(reply);
+    }
+    details.appendChild(section);
+  }
+  return details;
+}
+
+function refreshAnnotationDiffHighlights() {
+  if (window.LivePreview || !reportContent) return;
+  for (const element of reportContent.querySelectorAll(".annotation-diff-del")) element.remove();
+  for (const mark of reportContent.querySelectorAll("mark.annotation-highlight")) mark.replaceWith(...mark.childNodes);
+  const active = renderedAnnotations.find((annotation) => annotation.cardElement?.classList.contains("is-active"));
+  const changeKey = activeAnnotationChangeKey;
+  for (const annotation of renderedAnnotations) {
+    if (annotation.status === "resolved" || !annotation.cardElement) continue;
+    annotation.highlightElements = highlightAnnotationQuote(annotation);
+    updateAnnotationDiffBlockStates(annotation);
+  }
+  if (active) activateAnnotation(active, { changeKey });
+}
+
+function updateAnnotationDiffButtons() {
+  if (annotationDiffBaseButton) {
+    annotationDiffBaseButton.textContent = annotationDiffBase === "original" ? "相对原文" : "本轮改动";
+    annotationDiffBaseButton.setAttribute("aria-pressed", String(annotationDiffBase === "original"));
+  }
+  if (annotationDiffViewButton) {
+    annotationDiffViewButton.textContent = annotationDiffView === "clean" ? "只看新版" : "显示改动";
+    annotationDiffViewButton.setAttribute("aria-pressed", String(annotationDiffView === "clean"));
+  }
+  document.body.classList.toggle("annotation-diff-clean", annotationDiffView === "clean");
+}
+
+function handleAnnotationContentClick(event) {
+  const element = event.target?.closest?.("mark.annotation-highlight, .annotation-diff-del");
+  if (!element || !reportContent?.contains(element)) return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed) return;
+  const annotation = renderedAnnotations.find((item) => item.id === element.dataset.annotationId);
+  if (!annotation?.cardElement) return;
+  const item = annotation.diffItems?.find((candidate) => candidate.key === element.dataset.changeKey);
+  if (item) selectAnnotationChange(annotation, item, { scroll: false });
+  else activateAnnotation(annotation);
+  const block = item?.blockElements?.[0];
+  if (block) {
+    const history = block.closest("details");
+    if (history && !history.open) history.open = true;
+    const card = annotation.cardElement;
+    if (block.offsetTop < card.scrollTop || block.offsetTop + block.offsetHeight > card.scrollTop + card.clientHeight) {
+      card.scrollTop = Math.max(0, block.offsetTop - 8);
+    }
   }
 }
 
@@ -2736,33 +3261,84 @@ function renderAnnotationDock() {
     body.className = "annotation-card-body";
     appendAnnotationMarkdown(body, annotation.body);
     card.append(header, quote, body);
-    if (annotation.aiChanges?.length) {
-      const changes = document.createElement("div");
-      changes.className = "annotation-card-changes";
-      const changesLabel = document.createElement("strong");
-      changesLabel.textContent = "AI 改动内容";
-      changes.appendChild(changesLabel);
-      appendAnnotationMarkdown(changes, annotation.aiChanges.join("\n\n"));
-      card.appendChild(changes);
+    if (annotation.round > 1 || annotation.rounds.length) {
+      statusLabel.textContent += ` · 第 ${annotation.round} 轮`;
+    }
+    if (annotation.roundRequest) {
+      const request = document.createElement("div");
+      request.className = "annotation-card-request";
+      const requestLabel = document.createElement("strong");
+      requestLabel.textContent = `第 ${annotation.round} 轮要求`;
+      request.appendChild(requestLabel);
+      appendAnnotationMarkdown(request, annotation.roundRequest);
+      card.appendChild(request);
+    }
+    annotation.diffItems = createAnnotationDiffItems(annotation);
+    const currentItems = annotation.diffItems.filter((item) => item.round === annotation.round && !item.legacy);
+    if (currentItems.length) {
+      for (const item of currentItems) card.appendChild(createAnnotationDiffBlock(annotation, item));
+    } else if (annotation.aiChanges?.length) {
+      card.appendChild(createAnnotationChangesSummary(annotation.aiChanges));
     }
     if (annotation.reply) {
-      const reply = document.createElement("div");
-      reply.className = "annotation-card-reply";
-      const replyLabel = document.createElement("strong");
-      replyLabel.textContent = "AI 回复";
-      reply.appendChild(replyLabel);
-      appendAnnotationMarkdown(reply, annotation.reply);
-      card.appendChild(reply);
+      card.appendChild(createAnnotationReply(annotation.reply));
+    }
+    if (annotation.rounds.length) {
+      card.appendChild(createAnnotationRoundHistory(annotation));
+    }
+    const footer = document.createElement("div");
+    footer.className = "annotation-card-footer";
+    let rejectInput = null;
+    let rejectError = null;
+    if (annotation.status === "pending_review") {
+      rejectInput = document.createElement("textarea");
+      rejectInput.className = "annotation-reject-input";
+      rejectInput.rows = 2;
+      rejectInput.placeholder = "哪里不对，补充要求后打回";
+      rejectError = document.createElement("p");
+      rejectError.className = "annotation-reject-error";
+      rejectError.hidden = true;
+      rejectInput.addEventListener("click", (event) => event.stopPropagation());
+      rejectInput.addEventListener("input", () => { rejectError.hidden = true; });
+      card.append(rejectInput, rejectError);
     }
     const resolveButton = document.createElement("button");
     resolveButton.type = "button";
     resolveButton.className = "annotation-resolve-button";
     resolveButton.textContent = "确认解决";
-    card.appendChild(resolveButton);
+    if (rejectInput) {
+      const rejectButton = document.createElement("button");
+      rejectButton.type = "button";
+      rejectButton.className = "annotation-reject-button";
+      rejectButton.textContent = "打回重做";
+      rejectButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const comment = rejectInput.value.trim();
+        if (!comment) {
+          rejectError.textContent = "先写下需要修改的地方";
+          rejectError.hidden = false;
+          rejectInput.focus();
+          return;
+        }
+        card.querySelectorAll("button, textarea").forEach((element) => element.disabled = true);
+        vscode?.postMessage({ type: "rejectAnnotation", annotationId: annotation.id, comment });
+      });
+      footer.appendChild(rejectButton);
+    }
+    footer.appendChild(resolveButton);
+    card.appendChild(footer);
     annotationDock.appendChild(card);
     annotation.cardElement = card;
     annotation.highlightElements = highlightAnnotationQuote(annotation);
-    card.addEventListener("click", () => activateAnnotation(annotation, { scrollToAnchor: true }));
+    updateAnnotationDiffBlockStates(annotation);
+    card.addEventListener("click", (event) => {
+      if (event.target.closest("button, textarea, summary, .annotation-diff-block")) return;
+      if (card.classList.contains("is-active") && !activeAnnotationChangeKey) {
+        deactivateAnnotations();
+        return;
+      }
+      activateAnnotation(annotation, { scrollToAnchor: true });
+    });
     editButton.addEventListener("click", (event) => {
       event.stopPropagation();
       activateAnnotation(annotation);
@@ -2868,10 +3444,45 @@ function renderAnnotationHistory() {
       : annotation.changeQuotes.join("\n\n");
     item.append(
       createAnnotationHistoryField("批注问题", annotation.body),
-      createAnnotationHistoryField("原选中内容", annotation.quote, "is-original"),
-      createAnnotationHistoryField("AI 改动内容", changeSummary, "is-change"),
-      createAnnotationHistoryField("AI 回复", annotation.reply, "is-reply")
+      createAnnotationHistoryField("原选中内容", annotation.quote, "is-original")
     );
+    if (annotation.changePairs.length || annotation.rounds.length) {
+      annotation.diffItems = createAnnotationDiffItems(annotation);
+      const rounds = [
+        { round: annotation.round, label: "通过", request: annotation.roundRequest, aiChanges: annotation.aiChanges },
+        ...[...annotation.rounds].reverse().map((entry) => ({
+          round: entry.round,
+          label: entry.result === "rejected" ? "已打回" : "已归档",
+          request: entry.request,
+          aiChanges: entry.aiChanges
+        }))
+      ];
+      for (const entry of rounds) {
+        const section = document.createElement("section");
+        section.className = "annotation-round annotation-history-round";
+        const head = document.createElement("div");
+        head.className = "annotation-round-head";
+        head.textContent = `第 ${entry.round} 轮 · ${entry.label}`;
+        section.appendChild(head);
+        if (entry.request) {
+          const request = document.createElement("p");
+          request.className = "annotation-round-request";
+          request.textContent = `要求：${entry.request}`;
+          section.appendChild(request);
+        }
+        const roundItems = annotation.diffItems.filter((diffItem) => diffItem.round === entry.round && !diffItem.legacy);
+        for (const diffItem of roundItems) {
+          section.appendChild(createAnnotationDiffBlock(annotation, diffItem, {
+            onSelect: () => jumpToResolvedAnnotationChange(annotation, diffItem)
+          }));
+        }
+        if (!roundItems.length && entry.aiChanges?.length) section.appendChild(createAnnotationChangesSummary(entry.aiChanges));
+        item.appendChild(section);
+      }
+    } else {
+      item.appendChild(createAnnotationHistoryField("AI 改动内容", changeSummary, "is-change"));
+    }
+    item.appendChild(createAnnotationHistoryField("AI 回复", annotation.reply, "is-reply"));
     if (annotation.resolvedAt) {
       const time = document.createElement("time");
       time.dateTime = annotation.resolvedAt;
@@ -2881,6 +3492,24 @@ function renderAnnotationHistory() {
     list.appendChild(item);
   }
   annotationHistoryPanel.appendChild(list);
+}
+
+function jumpToResolvedAnnotationChange(annotation, item) {
+  if (window.LivePreview) {
+    const at = window.LivePreview.parsed?.text?.indexOf(item.after.replace(/\s+/g, " ").trim());
+    if (at >= 0) window.LivePreview.goto(window.LivePreview.parsed.points[at]);
+    return;
+  }
+  const match = findAnnotationQuoteMatch(annotation, item.after);
+  if (!match) {
+    showAnnotationToast("这处改动已不在正文中", true);
+    return;
+  }
+  scrollTargetIntoViewWithLazyImages(match.target, { block: "center", behavior: "smooth" });
+  match.target.classList.remove("annotation-jump-flash");
+  void match.target.offsetWidth;
+  match.target.classList.add("annotation-jump-flash");
+  window.setTimeout(() => match.target.classList.remove("annotation-jump-flash"), 1600);
 }
 
 function requestAnnotationNormalization() {
@@ -3242,6 +3871,10 @@ function preprocessMarkdownContent(content) {
           resolvedAt: String(meta.resolved_at || ""),
           changeQuote: String(meta.change_quote || ""),
           changeQuotes,
+          changePairs: normalizeAnnotationChangePairs(meta.change_pairs),
+          round: Math.max(1, Math.floor(Number(meta.round)) || 1),
+          roundRequest: String(meta.round_request || "").trim(),
+          rounds: normalizeAnnotationRounds(meta.rounds),
           aiChanges,
           highlightQuote: String(changeQuotes[0] || meta.quote || ""),
           targetLine: Number.isFinite(Number(meta.line_start)) ? Math.max(0, Number(meta.line_start) - 1) : Math.max(0, index - 1),
