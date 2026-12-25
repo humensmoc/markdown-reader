@@ -801,9 +801,7 @@ function ensureCiteHoverPopover() {
     }
     event.preventDefault();
     event.stopPropagation();
-    if (/^(https?:|mailto:)/i.test(href)) {
-      vscode.postMessage({ type: "openExternal", href });
-    }
+    vscode.postMessage({ type: /^(https?:|mailto:)/i.test(href) ? "openExternal" : "openFile", href });
   });
 
   document.body.appendChild(popover);
@@ -832,19 +830,41 @@ function scheduleHideCiteHoverPopover() {
   }, 120);
 }
 
+// Footnotes not attached to a highlight are citations or notes, so show them like [cite:n] sources.
+function footnotePreview(content, number) {
+  const links = [];
+  for (const anchor of content.querySelectorAll("a[href]")) {
+    const href = anchor.getAttribute("href");
+    if (!href || href.startsWith("#")) continue;
+    const label = anchor.textContent.trim() || href;
+    if (!links.some((link) => link.href === href)) links.push({ label, href });
+    if (label === href) anchor.remove();
+  }
+  const summary = content.textContent.trim().replace(/\s+[-—]$/, "");
+  return { title: `${links.length ? "来源" : "脚注"} ${number}`, summary, links };
+}
+
 function showCiteHoverPopover(citeRef) {
   const isFootnote = Boolean(citeRef?.closest(".footnote-ref"));
   const sourceId = citeRef?.dataset?.sourceTarget;
   let preview = sourceId ? citeSourcePreviewIndex.get(sourceId) : null;
   if (window.LivePreview && citeRef.dataset.citeNumber) preview = parseSourcePreview(window.LivePreview.sources.get(citeRef.dataset.citeNumber)?.text || "");
-  if (isFootnote && window.LivePreview) {
-    preview = { title: "评论", summary: citeRef.title, links: [] };
-  } else if (isFootnote) {
-    const item = document.getElementById(citeRef.dataset.anchor);
-    if (!item) return;
-    const content = item.cloneNode(true);
-    content.querySelectorAll(".footnote-backref").forEach((back) => back.remove());
-    preview = { title: `评论 ${citeRef.textContent}`, summary: content.textContent.trim(), links: [] };
+  const isComment = isFootnote && Boolean(citeRef.closest(".footnote-comment"));
+  if (isFootnote) {
+    let content;
+    if (window.LivePreview) {
+      content = document.createElement("div");
+      if (isComment) content.textContent = citeRef.title;
+      else window.ReaderServices.inline(content, citeRef.title);
+    } else {
+      const item = document.getElementById(citeRef.dataset.anchor);
+      if (!item) return;
+      content = item.cloneNode(true);
+      content.querySelectorAll(".footnote-backref").forEach((back) => back.remove());
+    }
+    preview = isComment
+      ? { title: window.LivePreview ? "评论" : `评论 ${citeRef.textContent}`, summary: content.textContent.trim(), links: [] }
+      : footnotePreview(content, citeRef.textContent);
   }
   if (!preview) {
     return;
@@ -854,7 +874,7 @@ function showCiteHoverPopover(citeRef) {
   citeHoverActiveRef?.removeAttribute("aria-describedby");
   citeHoverActiveRef = citeRef;
   citeRef.setAttribute("aria-describedby", popover.id);
-  popover.classList.toggle("footnote-hover-popover", isFootnote);
+  popover.classList.toggle("footnote-hover-popover", isComment);
 
   const titleEl = document.createElement("div");
   titleEl.className = "cite-hover-title";
@@ -4198,7 +4218,12 @@ function getTableRowCells(row) {
   return row && row.cells ? row.cells : row;
 }
 
-function renderFootnoteRef(id, context) {
+// Reader comments are saved as `mark-…` footnotes; a hand-written comment directly follows its ==highlight==.
+function isCommentFootnote(id, before) {
+  return /^mark-/i.test(String(id)) || /\S==[。！？.!?，,;；:：]?[ \t]*$/.test(before);
+}
+
+function renderFootnoteRef(id, context, before = "") {
   const key = String(id || "").trim().toLowerCase();
   if (!context.footnotes?.has(key)) return null;
 
@@ -4213,7 +4238,7 @@ function renderFootnoteRef(id, context) {
   }
 
   const sup = document.createElement("sup");
-  sup.className = "footnote-ref";
+  sup.className = isCommentFootnote(id, before) ? "footnote-ref footnote-comment" : "footnote-ref";
   sup.dataset.footnoteId = id;
   const link = document.createElement("a");
   link.href = `#fn-${context.fileKey}-${number}`;
@@ -5744,9 +5769,9 @@ function renderInlineMarkdownContent(text, context = {}) {
       if (outer.href.trim().startsWith("#")) decorateInternalAnchorLink(node);
     }
     if (outer.kind === "code") node.textContent = value.slice(outer.inside, outer.insideEnd);
-    else node.appendChild(renderInlineMarkdown(value.slice(outer.inside, outer.insideEnd), context));
+    else node.appendChild(renderInlineMarkdown(value.slice(outer.inside, outer.insideEnd), { ...context, afterHighlight: false }));
     fragment.appendChild(node);
-    fragment.appendChild(renderInlineMarkdown(value.slice(outer.end), context));
+    fragment.appendChild(renderInlineMarkdown(value.slice(outer.end), { ...context, afterHighlight: outer.kind === "mark" }));
     return fragment;
   }
   let cursor = 0;
@@ -5802,7 +5827,7 @@ function renderInlineMarkdownContent(text, context = {}) {
 
     const footnote = /^\[\^([^\]]+)\]/.exec(value.slice(linkStart));
     if (footnote) {
-      const ref = renderFootnoteRef(footnote[1], context);
+      const ref = renderFootnoteRef(footnote[1], context, (context.afterHighlight ? "x==" : "") + value.slice(0, linkStart));
       if (ref) {
         fragment.appendChild(ref);
         cursor = linkStart + footnote[0].length;
@@ -6479,6 +6504,7 @@ window.ReaderServices = {
   preprocess: preprocessMarkdownContent,
   number: withOutlineNumbers,
   properties: renderReadonlyFrontmatter,
+  isCommentFootnote,
   inline: (parent, text) => appendInlineMarkdown(parent, text, { fileKey: "document", footnotes: new Map() }),
   safeHtml: sanitizeHtmlToFragment,
   hydrateMermaid,

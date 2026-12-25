@@ -58,7 +58,7 @@ class PreviewWidget extends WidgetType {
         button.title = this.owner.sources.get(n)?.text || `来源 ${n}`; dom.append(button);
       }
     } else if (b.type === "footnote") {
-      const button = document.createElement("button"); button.className = "footnote-ref"; button.textContent = b.data;
+      const button = document.createElement("button"); button.textContent = b.data; const before = this.owner.cache.slice(this.owner.cache.lastIndexOf("\n", b.from - 1) + 1, b.from); button.className = S.isCommentFootnote(b.data, before) ? "footnote-ref footnote-comment" : "footnote-ref";
       const def = this.owner.parsed.definitions.find((d: any) => d.id === b.data);
       button.title = def?.comment || b.data;
       button.onclick = e => { e.stopPropagation(); if (def) this.owner.jumpToSource(def.start, b.from); }; dom.append(button);
@@ -146,7 +146,7 @@ export class LiveEditor {
   imageUrls = new Map<string, string>();
   folded = new Set<number>();
   cell?: { view: EditorView; element: HTMLElement; tableFrom: number; row: number; col: number };
-  private cache = "\0";
+  cache = "\0";
   private asideTimer = 0;
   private selectingTable = false;
   private textNodes = new WeakMap<Node, number[]>();

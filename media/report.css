@@ -1126,14 +1126,14 @@ s {
   font-weight: 700;
 }
 
-.report-content .footnote-ref a.cite-ref {
+.report-content .footnote-comment a.cite-ref {
   color: var(--comment);
   background: var(--comment-soft);
 }
 
-.report-content .footnote-ref a.cite-ref:hover,
-.report-content .footnote-ref a.cite-ref:focus-visible,
-.report-content .footnote-ref a.cite-ref.cite-active {
+.report-content .footnote-comment a.cite-ref:hover,
+.report-content .footnote-comment a.cite-ref:focus-visible,
+.report-content .footnote-comment a.cite-ref.cite-active {
   color: var(--comment);
   background: color-mix(in srgb, var(--comment) 28%, transparent);
 }
