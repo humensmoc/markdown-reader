@@ -512,6 +512,22 @@ function render(markdown, imageContext) {
   console.log("ok - non-image ![[note]] still renders as a wikilink");
 }
 
+// 5a. Empty cells inside a well-formed row must not split it, while collapsed tables still expand.
+{
+  const countRows = (html) => (html.match(/<tr\b/g) || []).length;
+  const countCells = (html) => (html.match(/<t[hd]\b/g) || []).length;
+  const empty = render("| A | B | C | D |\n|---|---|---|---|\n| 1 | x |  | y |\n|  | x |  |  |\n|  | x | z | y |");
+  assert.equal(countRows(empty), 4);
+  assert.equal(countCells(empty), 16);
+  const emptyHeader = render("| A |  | C |\n|---|---|---|\n| 1 | 2 | 3 |");
+  assert.equal(countRows(emptyHeader), 2);
+  const collapsed = render("| A | B | |---|---| | 1 | 2 | | 3 | 4 |");
+  assert.equal(countRows(collapsed), 3);
+  const collapsedBody = render("| A | B |\n|---|---|\n| 1 | 2 | | 3 | 4 |");
+  assert.equal(countRows(collapsedBody), 3);
+  console.log("ok - empty table cells keep their row; collapsed tables still expand");
+}
+
 // 5b. `![text](note.md)` is not an image either: keep the bang and render the link.
 {
   const html = render("![说明](note.md)");

@@ -5285,17 +5285,29 @@ function handleMermaidModalKeydown(event) {
 function normalizeMarkdownLines(content) {
   const result = [];
   const sourceLines = String(content || "").split(/\r?\n/);
+  let tableColumns = 0;
   for (let index = 0; index < sourceLines.length; index++) {
     const rawLine = sourceLines[index];
     const mathBlock = typeof window !== "undefined" && window.ReaderMath?.readBlock(sourceLines, index);
     if (mathBlock) {
+      tableColumns = 0;
       result.push(...sourceLines.slice(index, mathBlock.endLine + 1));
       index = mathBlock.endLine;
       continue;
     }
     const line = rawLine.trim();
+    if (!line.startsWith("|")) {
+      tableColumns = 0;
+    } else if (!tableColumns) {
+      const separator = parseTableRow(sourceLines[index + 1] || "");
+      if (separator.length > 1 && separator.every((cell) => /^:?-{3,}:?$/.test(cell.trim()))) {
+        tableColumns = separator.length;
+      }
+    }
+    // A row that fits its table's column count has empty cells; only longer rows are collapsed tables.
+    const fitsTable = tableColumns > 0 && parseTableRow(line).length <= tableColumns;
     const hasMath = typeof window !== "undefined" && window.ReaderMath?.protect(line).items.length;
-    if (!hasMath && line.startsWith("|") && /\s+\|\s+\|/.test(line)) {
+    if (!fitsTable && !hasMath && line.startsWith("|") && /\s+\|\s+\|/.test(line)) {
       for (const part of line.split(/\s+\|\s+\|/)) {
         const row = part.trim();
         if (!row) continue;
